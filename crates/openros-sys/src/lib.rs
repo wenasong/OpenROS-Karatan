@@ -1,12 +1,14 @@
 //! OS abstraction layer for OpenROS-Rust.
 //!
 //! All kernel/network operations go through [`SystemBackend`], enabling:
-//! - Linux 7.3 LTS backend (`rtnetlink` / `nftables` / `dnsmasq`)
+//! - Linux next-20261229 (`linux-next`) backend (`rtnetlink` / `nftables` / `dnsmasq`)
 //! - In-memory [`MockBackend`] for fast cross-platform development & CI testing
 //! - Future alternative OS backends (e.g., FreeBSD) without touching the engine.
 
 pub mod ethtool_sfp;
+pub mod i2c;
 pub mod linux;
+pub mod wwan;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -997,7 +999,7 @@ pub struct StateSnapshot {
     pub generic_tables: BTreeMap<String, Vec<BTreeMap<String, String>>>,
 }
 
-/// Trait implemented by platform backends (Linux 7.3 LTS, Mock, future FreeBSD).
+/// Trait implemented by platform backends (Linux next-20261229, Mock, future FreeBSD).
 pub trait SystemBackend: Send {
     fn backend_name(&self) -> &'static str;
 
@@ -2957,7 +2959,7 @@ impl SystemBackend for MockBackend {
     fn resources(&self) -> ResourceSnapshot {
         ResourceSnapshot {
             version: format!("OpenROS-Rust {}", env!("CARGO_PKG_VERSION")),
-            kernel: "Linux 7.3-lts".into(),
+            kernel: "Linux next-20261229".into(),
             architecture: std::env::consts::ARCH.into(),
             uptime_secs: 42,
             free_memory_kib: 96 * 1024,

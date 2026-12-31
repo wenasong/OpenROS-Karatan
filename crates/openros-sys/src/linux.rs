@@ -1,4 +1,4 @@
-//! Linux 7.3 LTS native helpers, parsers, `dnsmasq` renderer, and `LinuxBackend` (`rtnetlink`).
+//! Linux next-20261229 (`linux-next`) native helpers, parsers, `dnsmasq` renderer, and `LinuxBackend` (`rtnetlink`).
 //!
 //! Pure parsers (`parse_proc_meminfo`, `parse_proc_uptime`, `deterministic_port_names`,
 //! `render_dnsmasq_config`) are compiled on all platforms so they are tested on macOS and Linux.
@@ -365,7 +365,7 @@ pub mod native {
         Ok(renamed)
     }
 
-    /// Native Linux 7.3 LTS backend using `rtnetlink`, `/proc`, and `/sys`.
+    /// Native Linux next-20261229 (`linux-next`) backend using `rtnetlink`, `/proc`, and `/sys`.
     pub struct LinuxBackend {
         rt: Runtime,
         handle: Handle,
@@ -1044,7 +1044,7 @@ pub mod native {
             let uptime_secs = parse_proc_uptime(&uptime_raw);
             let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
                 .map(|s| format!("Linux {}", s.trim()))
-                .unwrap_or_else(|_| "Linux 7.3-lts".into());
+                .unwrap_or_else(|_| "Linux next-20261229".into());
             ResourceSnapshot {
                 version: format!("OpenROS-Rust {}", env!("CARGO_PKG_VERSION")),
                 kernel,

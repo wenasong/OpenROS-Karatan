@@ -218,6 +218,13 @@ pub const MENUS: &[MenuSpec] = &[
         description: "Hardware thermal, fan, and voltage sensors (hwmon/thermal)",
     },
     MenuSpec {
+        path: "system/i2c",
+        singleton: false,
+        columns: &["bus", "device", "type", "name", "devices"],
+        verbs: &["print", "scan", "get", "set", "dump", "m2-power"],
+        description: "Linux I2C / SMBus bus discovery, scanning, register read/write, dumps, and M.2 slot power (pure Rust i2cdev)",
+    },
+    MenuSpec {
         path: "system/resource/cpu",
         singleton: false,
         columns: &["cpu", "load", "irq", "disk"],
@@ -570,6 +577,46 @@ pub const MENUS: &[MenuSpec] = &[
             "print", "enable", "disable", "set", "find", "export", "monitor",
         ],
         description: "Physical Ethernet ports",
+    },
+    MenuSpec {
+        path: "interface/lte",
+        singleton: false,
+        columns: &[
+            "name",
+            "model",
+            "vid-pid",
+            "generation",
+            "driver",
+            "netdev",
+            "control-port",
+            "apn-profile",
+            "running",
+            "disabled",
+        ],
+        verbs: &[
+            "print",
+            "monitor",
+            "set",
+            "enable",
+            "disable",
+            "fcc-unlock",
+            "m2-power-on",
+        ],
+        description: "4G/5G WWAN cellular modems (Sierra EM7430, Dell DW5821e, QMI/MBIM/PCIe MHI)",
+    },
+    MenuSpec {
+        path: "interface/lte/apn",
+        singleton: false,
+        columns: &[
+            "name",
+            "apn",
+            "ip-type",
+            "authentication",
+            "use-peer-dns",
+            "add-default-route",
+        ],
+        verbs: &["print", "add", "set", "remove"],
+        description: "4G/5G LTE APN profiles",
     },
     MenuSpec {
         path: "interface/bridge",
@@ -1937,6 +1984,12 @@ mod tests {
         assert_eq!(item.get_display("tags"), "wan,uplink");
         assert_eq!(item.get_display("missing"), "");
         assert!(find_menu("ip/address").is_some());
+        let i2c_menu = find_menu("system/i2c").unwrap();
+        assert!(i2c_menu.verbs.contains(&"m2-power"));
+        let lte_menu = find_menu("interface/lte").unwrap();
+        assert!(lte_menu.verbs.contains(&"fcc-unlock"));
+        assert!(lte_menu.verbs.contains(&"m2-power-on"));
+        assert!(find_menu("interface/lte/apn").is_some());
         assert!(find_menu("ip/nonexistent").is_none());
     }
 }

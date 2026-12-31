@@ -49,7 +49,7 @@ pub fn motd_banner(color: bool) -> String {
 {CYAN_BOLD} | |_| | |_) |  __/ | | |  _ <| |_| |___) |_____|  _ <| |_| \\__ \\ |_{RESET}\n\
 {CYAN_BOLD}  \\___/| .__/ \\___|_| |_|_| \\_\\\\___/|____/      |_| \\_\\\\__,_|___/\\__|{RESET}\n\
 {CYAN_BOLD}       |_|{RESET}\n\n\
-  {BRIGHT_WHITE}OpenROS-Rust {ver}{RESET} {DIM}(Linux 7.3 LTS){RESET}\n\
+  {BRIGHT_WHITE}OpenROS-Rust {ver}{RESET} {DIM}(Linux next-20261229){RESET}\n\
   {YELLOW_BOLD}https://www.dionipe.id{RESET}\n\n"
         )
     } else {
@@ -61,7 +61,7 @@ pub fn motd_banner(color: bool) -> String {
  | |_| | |_) |  __/ | | |  _ <| |_| |___) |_____|  _ <| |_| \\__ \\ |_\n\
   \\___/| .__/ \\___|_| |_|_| \\_\\\\___/|____/      |_| \\_\\\\__,_|___/\\__|\n\
        |_|\n\n\
-  OpenROS-Rust {ver} (Linux 7.3 LTS)\n\
+  OpenROS-Rust {ver} (Linux next-20261229)\n\
   https://www.dionipe.id\n\n"
         )
     }
@@ -110,6 +110,13 @@ pub fn format_colored_candidate(candidate: &str) -> String {
             | "save"
             | "load"
             | "verify"
+            | "scan"
+            | "get"
+            | "dump"
+            | "m2-power"
+            | "monitor"
+            | "fcc-unlock"
+            | "m2-power-on"
     ) {
         format!("{MAGENTA_BOLD}{candidate}{RESET}")
     } else {
@@ -1030,6 +1037,52 @@ fn parameters_for(menu: &MenuSpec, verb: &str) -> Vec<&'static str> {
             vec!["name", "interval", "on-event", "disabled", "comment"]
         }
         ("system/backup", "save" | "load" | "verify") => vec!["name", "password"],
+        ("system/i2c", "m2-power") => vec![
+            "action",
+            "profile",
+            "bus",
+            "address",
+            "mask",
+            "active-low",
+            "config-reg",
+            "output-reg",
+            "value",
+            "reset-pulse-ms",
+            "settle-ms",
+            "pci-rescan",
+            "enabled",
+            "persist",
+        ],
+        ("system/i2c", _) => vec![
+            "bus", "address", "register", "value", "mode", "first", "last", "start", "end",
+        ],
+        ("interface/lte", "set" | "enable" | "disable" | "monitor" | "fcc-unlock") => vec![
+            "numbers",
+            "name",
+            "apn-profile",
+            "disabled",
+            "auto-fcc-unlock",
+        ],
+        ("interface/lte", "m2-power-on") => vec![
+            "profile",
+            "bus",
+            "address",
+            "mask",
+            "active-low",
+            "reset-pulse-ms",
+            "settle-ms",
+            "pci-rescan",
+        ],
+        ("interface/lte/apn", "add" | "set") => vec![
+            "name",
+            "apn",
+            "ip-type",
+            "authentication",
+            "user",
+            "password",
+            "use-peer-dns",
+            "add-default-route",
+        ],
         ("user", "add" | "set") => vec!["name", "group", "password", "disabled", "comment"],
         ("user/group", "add" | "set") => vec!["name", "policy", "comment"],
         ("tool/ping", _) => vec!["address", "count", "size", "interface"],
@@ -1053,7 +1106,11 @@ fn values_for(menu_path: &str, key: &str, interfaces: &[String]) -> Vec<String> 
         | "add-default-route"
         | "use-peer-dns"
         | "vlan-filtering"
-        | "preemption-mode" => {
+        | "preemption-mode"
+        | "active-low"
+        | "pci-rescan"
+        | "persist"
+        | "auto-fcc-unlock" => {
             vec!["yes".into(), "no".into()]
         }
         "protocol-mode" if menu_path == "interface/bridge" => {
@@ -1077,6 +1134,28 @@ fn values_for(menu_path: &str, key: &str, interfaces: &[String]) -> Vec<String> 
             ]
         }
         "mode" if menu_path == "system/ntp/client" => vec!["unicast".into()],
+        "mode" if menu_path == "system/i2c" => vec!["b".into(), "c".into(), "w".into()],
+        "action" if menu_path == "system/i2c" => vec![
+            "discover".into(),
+            "off".into(),
+            "on".into(),
+            "save".into(),
+            "status".into(),
+        ],
+        "profile" if menu_path == "system/i2c" || menu_path == "interface/lte" => vec![
+            "custom".into(),
+            "pca9534".into(),
+            "pca9535".into(),
+            "pcf8574".into(),
+            "tca9534".into(),
+            "tca9535".into(),
+        ],
+        "ip-type" if menu_path == "interface/lte/apn" => {
+            vec!["ipv4".into(), "ipv4v6".into(), "ipv6".into()]
+        }
+        "authentication" if menu_path == "interface/lte/apn" => {
+            vec!["chap".into(), "none".into(), "pap".into()]
+        }
         "kind" if menu_path == "queue/type" => vec![
             "bfifo".into(),
             "cake".into(),
@@ -1906,6 +1985,39 @@ mod tests {
         let (_, actions) =
             complete_line_with_context("/ip/firewall/nat add action=m", &[], &ifaces);
         assert_eq!(actions, vec!["masquerade".to_string()]);
+
+        // System I2C/SMBus completion (verbs, parameters, and mode/m2-power values)
+        let (_, i2c_params) = complete_line_with_context("/system/i2c get ", &[], &ifaces);
+        assert!(i2c_params.contains(&"bus=".to_string()));
+        assert!(i2c_params.contains(&"address=".to_string()));
+        assert!(i2c_params.contains(&"register=".to_string()));
+        assert!(i2c_params.contains(&"mode=".to_string()));
+        let (_, i2c_modes) = complete_line_with_context("/system/i2c get mode=", &[], &ifaces);
+        assert_eq!(
+            i2c_modes,
+            vec!["b".to_string(), "c".to_string(), "w".to_string()]
+        );
+        let (_, m2_actions) =
+            complete_line_with_context("/system/i2c m2-power action=", &[], &ifaces);
+        assert!(m2_actions.contains(&"discover".to_string()));
+        assert!(m2_actions.contains(&"on".to_string()));
+        let (_, m2_profiles) =
+            complete_line_with_context("/system/i2c m2-power profile=p", &[], &ifaces);
+        assert!(m2_profiles.contains(&"pca9534".to_string()));
+        assert!(m2_profiles.contains(&"pcf8574".to_string()));
+
+        // 4G/5G LTE & APN tab completion
+        let (_, lte_verbs) = complete_line_with_context("/interface/lte f", &[], &ifaces);
+        assert_eq!(lte_verbs, vec!["fcc-unlock".to_string()]);
+        let (_, apn_params) = complete_line_with_context("/interface/lte/apn add ", &[], &ifaces);
+        assert!(apn_params.contains(&"apn=".to_string()));
+        assert!(apn_params.contains(&"ip-type=".to_string()));
+        let (_, apn_ips) =
+            complete_line_with_context("/interface/lte/apn add ip-type=", &[], &ifaces);
+        assert_eq!(
+            apn_ips,
+            vec!["ipv4".to_string(), "ipv4v6".to_string(), "ipv6".to_string()]
+        );
 
         // Syntax highlighting applies ANSI colors to menus, verbs, params, and invalid tokens
         let hi = highlight_routeros_line("/ip/address add interface=ether1", &[]);

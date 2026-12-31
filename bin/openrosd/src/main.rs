@@ -104,6 +104,33 @@ fn main() -> ExitCode {
         "boot-init" => {
             #[cfg(target_os = "linux")]
             {
+                // Power on M.2 4G/5G WWAN slot via persisted pure-Rust I2C/SMBus profile
+                // BEFORE boot_init() port naming and interface replay so modems enumerate first.
+                let boot_store = if let Some(ref path) = config_path {
+                    ConfigStore::new(path)
+                } else {
+                    ConfigStore::from_env()
+                };
+                if let Ok(Some(snap)) = boot_store.load()
+                    && let Some(res) =
+                        openros_engine::apply_boot_m2_power_from_tables(&snap.generic_tables)
+                {
+                    match res {
+                        Ok(report) => {
+                            eprintln!(
+                                "openros: M.2 I2C power-on applied (bus={} addr=0x{:02x} profile={} steps={} pci-rescan={})",
+                                report.bus,
+                                report.address,
+                                report.profile,
+                                report.steps.len(),
+                                report.pci_rescan_status
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("warning: boot-init M.2 I2C power-on failed: {e}");
+                        }
+                    }
+                }
                 match openros_sys::linux::native::boot_init() {
                     Ok(renamed) => {
                         for (old, new) in renamed {
@@ -716,7 +743,7 @@ fn main() -> ExitCode {
         }
         "version" | "--version" | "-V" => {
             println!(
-                "openrosd {} (target: Linux 7.3 LTS)",
+                "openrosd {} (target: Linux next-20261229)",
                 env!("CARGO_PKG_VERSION")
             );
             ExitCode::SUCCESS
