@@ -22,10 +22,10 @@
 //!   encrypted payload; source Ethernet MAC is still visible for L2 peer presence.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Standard RoMON EtherType (`35007` decimal).
@@ -152,24 +152,217 @@ pub fn take_ping_reply_us(session_id: u16, seq: u32) -> Option<u64> {
     map.get(&format!("{session_id}:{seq}")).copied()
 }
 
-/// Transmit a raw L2 RoMON frame via `/sbin/openros-romon-tx <ifname>`.
-pub fn transmit_raw_frame(ifname: &str, frame: &[u8]) -> bool {
-    if !std::path::Path::new("/sbin/openros-romon-tx").exists() {
-        return false;
+/// Default path for the static RoMON L2 frame transmitter helper.
+pub const DEFAULT_ROMON_TX_BIN: &str = "/sbin/openros-romon-tx";
+
+/// Default path for the static RoMON L2 frame receiver helper.
+pub const DEFAULT_ROMON_RX_BIN: &str = "/sbin/openros-romon-rx";
+
+fn resolve_bin_path(env_override: Option<&str>, default_path: &str) -> String {
+    env_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_path)
+        .to_string()
+}
+
+/// Resolve the RoMON TX helper binary path (`OPENROS_ROMON_TX_BIN` or `/sbin/openros-romon-tx`).
+pub fn romon_tx_bin() -> String {
+    resolve_bin_path(
+        std::env::var("OPENROS_ROMON_TX_BIN").ok().as_deref(),
+        DEFAULT_ROMON_TX_BIN,
+    )
+}
+
+/// Resolve the RoMON RX helper binary path (`OPENROS_ROMON_RX_BIN` or `/sbin/openros-romon-rx`).
+pub fn romon_rx_bin() -> String {
+    resolve_bin_path(
+        std::env::var("OPENROS_ROMON_RX_BIN").ok().as_deref(),
+        DEFAULT_ROMON_RX_BIN,
+    )
+}
+
+/// Encode a raw L2 RoMON Ethernet frame as a `[u16_be len][raw_frame]` record for
+/// `openros-romon-tx --stream <ifname>`.
+///
+/// Returns `None` if the frame is shorter than a 14-byte Ethernet header or exceeds 2048 bytes.
+pub fn encode_stream_record(frame: &[u8]) -> Option<Vec<u8>> {
+    if frame.len() < 14 || frame.len() > 2048 {
+        return None;
     }
-    if let Ok(mut tx) = Command::new("/sbin/openros-romon-tx")
+    let len = frame.len() as u16;
+    let mut rec = Vec::with_capacity(2 + frame.len());
+    rec.extend_from_slice(&len.to_be_bytes());
+    rec.extend_from_slice(frame);
+    Some(rec)
+}
+
+struct PersistentTxChild {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl PersistentTxChild {
+    fn spawn(tx_bin: &str, ifname: &str) -> std::io::Result<Self> {
+        let mut child = Command::new(tx_bin)
+            .args(["--stream", ifname])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child.stdin.take();
+        Ok(Self { child, stdin })
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn write_record(&mut self, record: &[u8]) -> std::io::Result<()> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "romon-tx stdin closed",
+            ));
+        };
+        stdin.write_all(record)?;
+        stdin.flush()
+    }
+
+    #[cfg(test)]
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl Drop for PersistentTxChild {
+    fn drop(&mut self) {
+        // Close stdin first so `openros-romon-tx --stream` sees EOF and exits 0 cleanly.
+        let _ = self.stdin.take();
+        for _ in 0..20 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn transmit_oneshot(tx_bin: &str, ifname: &str, frame: &[u8]) -> bool {
+    if let Ok(mut tx) = Command::new(tx_bin)
         .arg(ifname)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
     {
-        if let Some(mut stdin) = tx.stdin.take() {
-            let _ = stdin.write_all(frame);
+        if let Some(mut stdin) = tx.stdin.take()
+            && stdin.write_all(frame).is_err()
+        {
+            let _ = tx.wait();
+            return false;
         }
         return tx.wait().map(|s| s.success()).unwrap_or(false);
     }
     false
+}
+
+/// Per-interface pool of persistent `openros-romon-tx --stream <ifname>` helper processes.
+///
+/// Automatically respawns a helper on pipe/process failure and falls back to legacy one-shot
+/// `openros-romon-tx <ifname>` if `--stream` is unsupported or fails.
+#[derive(Default)]
+pub struct RomonTxPool {
+    streams: BTreeMap<(String, String), PersistentTxChild>,
+    legacy_only_bins: BTreeSet<String>,
+}
+
+impl RomonTxPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Transmit `frame` on `ifname` using `tx_bin`, preferring persistent `--stream` mode.
+    pub fn transmit(&mut self, tx_bin: &str, ifname: &str, frame: &[u8]) -> bool {
+        if !std::path::Path::new(tx_bin).exists() {
+            return false;
+        }
+        let Some(record) = encode_stream_record(frame) else {
+            return false;
+        };
+
+        if self.legacy_only_bins.contains(tx_bin) {
+            return transmit_oneshot(tx_bin, ifname, frame);
+        }
+
+        let key = (tx_bin.to_string(), ifname.to_string());
+
+        // Fast path: reuse an existing live persistent `--stream` pipe.
+        // Broken pipe or exited child is dropped/reaped on fall-through and respawned below.
+        if let Some(mut existing) = self.streams.remove(&key)
+            && existing.is_alive()
+            && existing.write_record(&record).is_ok()
+        {
+            self.streams.insert(key, existing);
+            return true;
+        }
+
+        // Spawn (or respawn) persistent `--stream <ifname>` child.
+        if let Ok(mut child) = PersistentTxChild::spawn(tx_bin, ifname) {
+            let write_ok = child.write_record(&record).is_ok();
+            // Brief settle check on initial spawn only (0ms on subsequent frames) to detect
+            // legacy binaries rejecting `--stream` or immediate `if_nametoindex`/`socket` errors.
+            std::thread::sleep(Duration::from_millis(20));
+            if write_ok && child.is_alive() {
+                self.streams.insert(key, child);
+                return true;
+            }
+        }
+
+        // Fallback to legacy one-shot `openros-romon-tx <ifname>`.
+        if transmit_oneshot(tx_bin, ifname, frame) {
+            self.legacy_only_bins.insert(tx_bin.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Close all active persistent TX pipes (sending EOF so helpers exit 0 cleanly).
+    pub fn close_all(&mut self) {
+        self.streams.clear();
+    }
+
+    #[cfg(test)]
+    fn active_stream_pid(&self, tx_bin: &str, ifname: &str) -> Option<u32> {
+        self.streams
+            .get(&(tx_bin.to_string(), ifname.to_string()))
+            .map(PersistentTxChild::pid)
+    }
+}
+
+static ROMON_TX_POOL: OnceLock<Mutex<RomonTxPool>> = OnceLock::new();
+
+fn global_tx_pool() -> &'static Mutex<RomonTxPool> {
+    ROMON_TX_POOL.get_or_init(|| Mutex::new(RomonTxPool::new()))
+}
+
+fn close_all_tx_streams() {
+    if let Ok(mut pool) = global_tx_pool().lock() {
+        pool.close_all();
+    }
+}
+
+/// Transmit a raw L2 RoMON frame via persistent `/sbin/openros-romon-tx --stream <ifname>`
+/// (falling back to legacy one-shot `/sbin/openros-romon-tx <ifname>` when `--stream` is unavailable).
+pub fn transmit_raw_frame(ifname: &str, frame: &[u8]) -> bool {
+    let tx_bin = romon_tx_bin();
+    let Ok(mut pool) = global_tx_pool().lock() else {
+        return false;
+    };
+    pool.transmit(&tx_bin, ifname, frame)
 }
 
 /// Decoded RoMON L2 frame (`0x01` Discovery Request, `0x02` Discovery Reply, `0x05` Encrypted).
@@ -764,13 +957,13 @@ pub fn spawn_romon_listener(state: Arc<Mutex<RomonState>>) {
                     (s.enabled, s.effective_id(), s.clone())
                 };
                 if !enabled || romon_id == [0u8; 6] {
+                    close_all_tx_streams();
                     continue;
                 }
-                let tx_bin = if std::path::Path::new("/sbin/openros-romon-tx").exists() {
-                    "/sbin/openros-romon-tx"
-                } else {
+                let tx_bin = romon_tx_bin();
+                if !std::path::Path::new(&tx_bin).exists() {
                     continue;
-                };
+                }
                 let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
                     continue;
                 };
@@ -811,18 +1004,7 @@ pub fn spawn_romon_listener(state: Arc<Mutex<RomonState>>) {
                         l2mtu,
                         cost.min(u16::MAX as u32) as u16,
                     );
-                    if let Ok(mut child) = Command::new(tx_bin)
-                        .arg(ifname)
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    {
-                        if let Some(mut stdin) = child.stdin.take() {
-                            let _ = stdin.write_all(&frame);
-                        }
-                        let _ = child.wait();
-                    }
+                    let _ = transmit_raw_frame(ifname, &frame);
                 }
                 port_seq = port_seq.wrapping_add(1);
             }
@@ -894,13 +1076,13 @@ fn spawn_iface_romon_rx(ifname: String, state: Arc<Mutex<RomonState>>) {
                 if !enabled {
                     return;
                 }
-                let rx_bin = "/sbin/openros-romon-rx";
-                if !std::path::Path::new(rx_bin).exists() {
+                let rx_bin = romon_rx_bin();
+                if !std::path::Path::new(&rx_bin).exists() {
                     std::thread::sleep(Duration::from_secs(5));
                     continue;
                 }
 
-                let child = Command::new(rx_bin)
+                let child = Command::new(&rx_bin)
                     .arg(&ifname)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -1048,7 +1230,7 @@ fn spawn_iface_romon_rx(ifname: String, state: Arc<Mutex<RomonState>>) {
                                 }
                             }
                             if let Some((own_id, ident, cost)) = reply_info
-                                && std::path::Path::new("/sbin/openros-romon-tx").exists()
+                                && std::path::Path::new(&romon_tx_bin()).exists()
                                 && let Some(if_mac) = std::fs::read_to_string(format!(
                                     "/sys/class/net/{ifname}/address"
                                 ))
@@ -1168,5 +1350,193 @@ mod tests {
         assert_eq!(decoded.uptime_secs, 12345);
         assert_eq!(decoded.l2mtu, 1500);
         assert_eq!(decoded.cost, 100);
+    }
+
+    #[test]
+    fn encodes_stream_record_length_prefix_and_bounds() {
+        assert_eq!(encode_stream_record(&[]), None);
+        assert_eq!(encode_stream_record(&[0u8; 13]), None);
+        assert_eq!(encode_stream_record(&[0u8; 2049]), None);
+
+        let min_frame = [0xAAu8; 14];
+        let rec_min = encode_stream_record(&min_frame).expect("14-byte frame valid");
+        assert_eq!(&rec_min[0..2], &14u16.to_be_bytes());
+        assert_eq!(&rec_min[2..], &min_frame);
+
+        let mac = [0x02, 0x1D, 0xBE, 0xF9, 0xE1, 0x18];
+        let disc = encode_discovery_frame(mac, mac, 1, 1500, 100);
+        let rec_disc = encode_stream_record(&disc).expect("98-byte discovery frame valid");
+        assert_eq!(rec_disc.len(), 2 + 98);
+        assert_eq!(&rec_disc[0..2], &[0x00, 0x62]);
+        assert_eq!(&rec_disc[2..], &disc);
+
+        let max_frame = vec![0x55u8; 2048];
+        let rec_max = encode_stream_record(&max_frame).expect("2048-byte frame valid");
+        assert_eq!(rec_max.len(), 2 + 2048);
+        assert_eq!(&rec_max[0..2], &2048u16.to_be_bytes());
+    }
+
+    #[test]
+    fn resolves_romon_bin_env_overrides_and_defaults() {
+        assert_eq!(
+            resolve_bin_path(None, DEFAULT_ROMON_TX_BIN),
+            "/sbin/openros-romon-tx"
+        );
+        assert_eq!(
+            resolve_bin_path(Some(""), DEFAULT_ROMON_TX_BIN),
+            "/sbin/openros-romon-tx"
+        );
+        assert_eq!(
+            resolve_bin_path(Some("   "), DEFAULT_ROMON_RX_BIN),
+            "/sbin/openros-romon-rx"
+        );
+        assert_eq!(
+            resolve_bin_path(Some("/tmp/custom-tx"), DEFAULT_ROMON_TX_BIN),
+            "/tmp/custom-tx"
+        );
+        assert_eq!(
+            resolve_bin_path(Some(" /tmp/custom-rx "), DEFAULT_ROMON_RX_BIN),
+            "/tmp/custom-rx"
+        );
+    }
+
+    #[cfg(unix)]
+    struct TestTempDir(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "openros-romon-test-{label}-{}-{n}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create test temp dir");
+            Self(path)
+        }
+
+        fn write_executable(&self, name: &str, body: &str) -> std::path::PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.0.join(name);
+            std::fs::write(&path, body).expect("write mock script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod +x mock script");
+            path
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_tx_pool_reuses_pipe_and_respawns_on_error() {
+        let dir = TestTempDir::new("stream");
+        let pid_log = dir.0.join("pids.log");
+        let data_log = dir.0.join("frames.bin");
+        let script = dir.write_executable(
+            "mock-romon-tx.sh",
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" != \"--stream\" ] || [ -z \"$2\" ]; then\n  exit 2\nfi\nprintf '%s:%s\\n' \"$$\" \"$2\" >> '{}'\nexec cat >> '{}'\n",
+                pid_log.display(),
+                data_log.display(),
+            ),
+        );
+        let script_str = script.to_str().expect("utf8 path");
+
+        let mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let f1 = encode_discovery_frame(mac, mac, 1, 1500, 100);
+        let f2 = encode_discovery_frame(mac, mac, 2, 1500, 100);
+        let f3 = encode_discovery_frame(mac, mac, 3, 1500, 100);
+
+        let mut pool = RomonTxPool::new();
+        assert!(pool.transmit(script_str, "ether1", &f1));
+        let pid1 = pool
+            .active_stream_pid(script_str, "ether1")
+            .expect("persistent stream active after frame 1");
+
+        // Second frame must reuse the exact same persistent process (no fork+exec).
+        assert!(pool.transmit(script_str, "ether1", &f2));
+        let pid2 = pool
+            .active_stream_pid(script_str, "ether1")
+            .expect("persistent stream still active after frame 2");
+        assert_eq!(pid1, pid2);
+
+        // Give `cat` a brief moment to flush f1+f2 before simulating a sudden crash.
+        std::thread::sleep(Duration::from_millis(25));
+
+        // Kill the active helper process to simulate a crash / broken pipe.
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid1.to_string()])
+            .status();
+        std::thread::sleep(Duration::from_millis(25));
+
+        // Next transmit must automatically respawn a fresh persistent process and succeed.
+        assert!(pool.transmit(script_str, "ether1", &f3));
+        let pid3 = pool
+            .active_stream_pid(script_str, "ether1")
+            .expect("persistent stream respawned after crash");
+        assert_ne!(pid3, pid1);
+
+        // Closing the pool sends EOF so `cat` flushes and exits cleanly.
+        pool.close_all();
+
+        let pids_txt = std::fs::read_to_string(&pid_log).expect("read pid log");
+        let pid_lines: Vec<&str> = pids_txt.lines().collect();
+        assert_eq!(
+            pid_lines.len(),
+            2,
+            "expected exactly 2 spawns (initial + 1 respawn), got: {pid_lines:?}"
+        );
+        assert!(pid_lines.iter().all(|l| l.ends_with(":ether1")));
+
+        let captured = std::fs::read(&data_log).expect("read captured stream data");
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&encode_stream_record(&f1).unwrap());
+        expected.extend_from_slice(&encode_stream_record(&f2).unwrap());
+        expected.extend_from_slice(&encode_stream_record(&f3).unwrap());
+        assert_eq!(captured, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_tx_pool_falls_back_to_legacy_oneshot() {
+        let dir = TestTempDir::new("legacy");
+        let if_log = dir.0.join("ifaces.log");
+        let data_log = dir.0.join("raw.bin");
+        let script = dir.write_executable(
+            "mock-legacy-romon-tx.sh",
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--stream\" ]; then\n  exit 3\nfi\nprintf '%s\\n' \"$1\" >> '{}'\nexec cat >> '{}'\n",
+                if_log.display(),
+                data_log.display(),
+            ),
+        );
+        let script_str = script.to_str().expect("utf8 path");
+
+        let mac = [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
+        let f1 = encode_discovery_frame(mac, mac, 1, 1500, 100);
+        let f2 = encode_discovery_frame(mac, mac, 2, 1500, 100);
+
+        let mut pool = RomonTxPool::new();
+        assert!(pool.transmit(script_str, "ether2", &f1));
+        assert_eq!(pool.active_stream_pid(script_str, "ether2"), None);
+        assert!(pool.transmit(script_str, "ether2", &f2));
+        assert_eq!(pool.active_stream_pid(script_str, "ether2"), None);
+
+        let ifaces = std::fs::read_to_string(&if_log).expect("read iface log");
+        assert_eq!(ifaces.lines().collect::<Vec<_>>(), vec!["ether2", "ether2"]);
+
+        let captured = std::fs::read(&data_log).expect("read raw fallback data");
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&f1);
+        expected.extend_from_slice(&f2);
+        assert_eq!(captured, expected);
     }
 }

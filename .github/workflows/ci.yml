@@ -23,7 +23,41 @@ jobs:
       - name: Run workspace unit & integration tests
         run: cargo test --workspace
       - name: Validate shell scripts
-        run: bash -n image/build.sh tools/create-data-disk.sh tests/qemu_smoke.sh
+        run: bash -n image/build.sh native/build-ftlc.sh native/bench-ftlc.sh tools/create-data-disk.sh tests/qemu_smoke.sh
+
+  native-helpers-ftlc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FTLC (verified with checksums.txt)
+        run: |
+          mkdir -p "$HOME/.ftlc/bin"
+          TMP_FTLC="$(mktemp -d)"
+          curl -fsSL "https://github.com/rysana-os/ftlc/releases/latest/download/ftlc-x64-linux" -o "$TMP_FTLC/ftlc-x64-linux"
+          curl -fsSL "https://github.com/rysana-os/ftlc/releases/latest/download/checksums.txt" -o "$TMP_FTLC/checksums.txt"
+          (cd "$TMP_FTLC" && grep -E '  ftlc-x64-linux$' checksums.txt | sha256sum -c -)
+          install -m 755 "$TMP_FTLC/ftlc-x64-linux" "$HOME/.ftlc/bin/ftlc"
+          rm -rf "$TMP_FTLC"
+          echo "$HOME/.ftlc/bin" >> "$GITHUB_PATH"
+          "$HOME/.ftlc/bin/ftlc" --version
+      - name: Build native helpers with FTLC
+        run: bash native/build-ftlc.sh build/native
+      - name: Verify statically linked x86-64 ELFs
+        run: |
+          for bin in openros-romon-tx openros-romon-rx openros-torch-cap openros-rawio; do
+            path="build/native/$bin"
+            test -x "$path"
+            info="$(file "$path")"
+            echo "$info"
+            echo "$info" | grep -q "ELF 64-bit LSB executable, x86-64"
+            echo "$info" | grep -q "statically linked"
+          done
+      - name: Run native helper self-tests
+        run: |
+          bytes="$(./build/native/openros-torch-cap --self-test 1000 | wc -c)"
+          echo "openros-torch-cap --self-test 1000 emitted ${bytes} bytes"
+          test "$bytes" -gt 24
+          ./build/native/openros-rawio --bench-eoip 100000
 
   cross-build-musl:
     runs-on: ubuntu-latest

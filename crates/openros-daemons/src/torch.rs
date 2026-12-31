@@ -1,7 +1,8 @@
 //! Real-time interface traffic Torch engine (safe Rust PCAP stream parser + bidirectional flow aggregator).
 //!
 //! Captures live wire frames from any Linux interface (`ether*`, `bridge*`, `vlan*`, `l2tp-*`,
-//! `pptp-*`, `ovpn-*`, `wg*`, etc.) via `/usr/bin/tcpdump -i <iface> -U -n -s 128 -w -`
+//! `pptp-*`, `ovpn-*`, `wg*`, etc.) via the FTLC-compiled static helper `/sbin/openros-torch-cap <iface> 128`
+//! by default (automatically falling back to `tcpdump -i <iface> -U -n -s 128 -w -` if absent)
 //! without any `unsafe` code, extracting Ethernet protocol, 802.1Q VLAN ID, DSCP, IPv4/IPv6
 //! endpoints, TCP/UDP ports, exact wire-length Tx/Rx bitrates, and packet rates.
 
@@ -613,7 +614,106 @@ impl TorchAggregator {
     }
 }
 
-/// Live background Torch capture session (auto-kills child `tcpdump` when stopped or dropped).
+const DEFAULT_TORCH_CAP_PATHS: &[&str] =
+    &["/sbin/openros-torch-cap", "/usr/sbin/openros-torch-cap"];
+const DEFAULT_TCPDUMP_PATHS: &[&str] = &["/usr/bin/tcpdump", "/usr/sbin/tcpdump"];
+
+/// Selected live packet capture backend for Torch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TorchCaptureBackend {
+    /// FTLC-compiled static `AF_PACKET` helper (`<bin> <iface> 128`).
+    OpenrosTorchCap(String),
+    /// Fallback `tcpdump` binary (`<bin> -Z root --immediate-mode -i <iface> -U -n -s 128 -w -`).
+    Tcpdump(String),
+}
+
+impl TorchCaptureBackend {
+    pub fn program(&self) -> &str {
+        match self {
+            Self::OpenrosTorchCap(p) | Self::Tcpdump(p) => p,
+        }
+    }
+
+    pub fn build_command(&self, interface: &str) -> Command {
+        match self {
+            Self::OpenrosTorchCap(bin) => {
+                let mut cmd = Command::new(bin);
+                cmd.args([interface, "128"]);
+                cmd
+            }
+            Self::Tcpdump(bin) => {
+                let mut cmd = Command::new(bin);
+                cmd.args([
+                    "-Z",
+                    "root",
+                    "--immediate-mode",
+                    "-i",
+                    interface,
+                    "-U",
+                    "-n",
+                    "-s",
+                    "128",
+                    "-w",
+                    "-",
+                ]);
+                cmd
+            }
+        }
+    }
+}
+
+fn resolve_tcpdump_backend_with<F>(
+    tcpdump_paths: &[&str],
+    mut path_exists: F,
+) -> TorchCaptureBackend
+where
+    F: FnMut(&str) -> bool,
+{
+    for &path in tcpdump_paths {
+        if path_exists(path) {
+            return TorchCaptureBackend::Tcpdump(path.to_string());
+        }
+    }
+    TorchCaptureBackend::Tcpdump("tcpdump".to_string())
+}
+
+fn resolve_capture_backend_with<F>(
+    env_override: Option<&str>,
+    torch_cap_paths: &[&str],
+    tcpdump_paths: &[&str],
+    mut path_exists: F,
+) -> TorchCaptureBackend
+where
+    F: FnMut(&str) -> bool,
+{
+    if let Some(custom) = env_override.map(str::trim).filter(|s| !s.is_empty())
+        && path_exists(custom)
+    {
+        return TorchCaptureBackend::OpenrosTorchCap(custom.to_string());
+    }
+    for &path in torch_cap_paths {
+        if path_exists(path) {
+            return TorchCaptureBackend::OpenrosTorchCap(path.to_string());
+        }
+    }
+    resolve_tcpdump_backend_with(tcpdump_paths, path_exists)
+}
+
+/// Choose the active Torch capture backend:
+/// 1. `OPENROS_TORCH_CAP_BIN` env var (if set and existing)
+/// 2. `/sbin/openros-torch-cap` or `/usr/sbin/openros-torch-cap`
+/// 3. Fallback to `/usr/bin/tcpdump`, `/usr/sbin/tcpdump`, or `tcpdump` on `PATH`
+pub fn select_capture_backend() -> TorchCaptureBackend {
+    let env_override = std::env::var("OPENROS_TORCH_CAP_BIN").ok();
+    resolve_capture_backend_with(
+        env_override.as_deref(),
+        DEFAULT_TORCH_CAP_PATHS,
+        DEFAULT_TCPDUMP_PATHS,
+        |p| std::path::Path::new(p).exists(),
+    )
+}
+
+/// Live background Torch capture session (auto-kills child capture helper when stopped or dropped).
 pub struct LiveTorchHandle {
     stop_flag: Arc<AtomicBool>,
     child_pid: Arc<Mutex<Option<u32>>>,
@@ -636,39 +736,47 @@ impl LiveTorchHandle {
             return Err(format!("invalid Torch interface '{interface}'"));
         }
 
-        let tcpdump_bin = if std::path::Path::new("/usr/bin/tcpdump").exists() {
-            "/usr/bin/tcpdump"
-        } else if std::path::Path::new("/usr/sbin/tcpdump").exists() {
-            "/usr/sbin/tcpdump"
-        } else {
-            "tcpdump"
+        let primary = select_capture_backend();
+        let spawn_backend = |backend: &TorchCaptureBackend| {
+            backend
+                .build_command(&interface)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
         };
 
-        let mut child = Command::new(tcpdump_bin)
-            .args([
-                "-Z",
-                "root",
-                "--immediate-mode",
-                "-i",
-                &interface,
-                "-U",
-                "-n",
-                "-s",
-                "128",
-                "-w",
-                "-",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to start tcpdump on '{interface}': {e}"))?;
+        let (mut child, active_backend) = match spawn_backend(&primary) {
+            Ok(child) => (child, primary),
+            Err(primary_err) => {
+                if matches!(primary, TorchCaptureBackend::OpenrosTorchCap(_)) {
+                    let fallback = resolve_tcpdump_backend_with(DEFAULT_TCPDUMP_PATHS, |p| {
+                        std::path::Path::new(p).exists()
+                    });
+                    match spawn_backend(&fallback) {
+                        Ok(child) => (child, fallback),
+                        Err(fallback_err) => {
+                            return Err(format!(
+                                "failed to start {} ({primary_err}) or fallback {} ({fallback_err}) on '{interface}'",
+                                primary.program(),
+                                fallback.program(),
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(format!(
+                        "failed to start {} on '{interface}': {primary_err}",
+                        primary.program(),
+                    ));
+                }
+            }
+        };
 
         let pid = child.id();
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| "tcpdump stdout unavailable".to_string())?;
+            .ok_or_else(|| format!("{} stdout unavailable", active_backend.program()))?;
         let stop_flag = Arc::new(AtomicBool::new(false));
         let child_pid = Arc::new(Mutex::new(Some(pid)));
         let aggregator = Arc::new(Mutex::new(TorchAggregator::new(filter, timeout)));
@@ -922,5 +1030,275 @@ mod tests {
         assert_eq!(snap.rows[0].rx_pps, 1);
         assert_eq!(snap.total_tx_bps, 8000);
         assert_eq!(snap.total_rx_bps, 4000);
+    }
+
+    #[test]
+    fn selects_openros_torch_cap_over_tcpdump_and_falls_back_when_absent() {
+        // 1. When both openros-torch-cap and tcpdump exist, openros-torch-cap wins.
+        let b = resolve_capture_backend_with(
+            None,
+            DEFAULT_TORCH_CAP_PATHS,
+            DEFAULT_TCPDUMP_PATHS,
+            |p| matches!(p, "/sbin/openros-torch-cap" | "/usr/bin/tcpdump"),
+        );
+        assert_eq!(
+            b,
+            TorchCaptureBackend::OpenrosTorchCap("/sbin/openros-torch-cap".to_string())
+        );
+        let cmd = b.build_command("ether1");
+        assert_eq!(cmd.get_program(), "/sbin/openros-torch-cap");
+        let args: Vec<&str> = cmd
+            .get_args()
+            .map(|a| a.to_str().expect("utf8 arg"))
+            .collect();
+        assert_eq!(args, vec!["ether1", "128"]);
+
+        // 2. /usr/sbin/openros-torch-cap is also preferred over tcpdump.
+        let b = resolve_capture_backend_with(
+            None,
+            DEFAULT_TORCH_CAP_PATHS,
+            DEFAULT_TCPDUMP_PATHS,
+            |p| matches!(p, "/usr/sbin/openros-torch-cap" | "/usr/bin/tcpdump"),
+        );
+        assert_eq!(
+            b,
+            TorchCaptureBackend::OpenrosTorchCap("/usr/sbin/openros-torch-cap".to_string())
+        );
+
+        // 3. OPENROS_TORCH_CAP_BIN env override takes priority over default paths.
+        let b = resolve_capture_backend_with(
+            Some("/custom/bin/openros-torch-cap"),
+            DEFAULT_TORCH_CAP_PATHS,
+            DEFAULT_TCPDUMP_PATHS,
+            |p| {
+                matches!(
+                    p,
+                    "/custom/bin/openros-torch-cap"
+                        | "/sbin/openros-torch-cap"
+                        | "/usr/bin/tcpdump"
+                )
+            },
+        );
+        assert_eq!(
+            b,
+            TorchCaptureBackend::OpenrosTorchCap("/custom/bin/openros-torch-cap".to_string())
+        );
+
+        // 4. Non-existent OPENROS_TORCH_CAP_BIN falls through to installed defaults / tcpdump.
+        let b = resolve_capture_backend_with(
+            Some("/does/not/exist"),
+            DEFAULT_TORCH_CAP_PATHS,
+            DEFAULT_TCPDUMP_PATHS,
+            |p| p == "/usr/bin/tcpdump",
+        );
+        assert_eq!(
+            b,
+            TorchCaptureBackend::Tcpdump("/usr/bin/tcpdump".to_string())
+        );
+        let td_cmd = b.build_command("bridge1");
+        assert_eq!(td_cmd.get_program(), "/usr/bin/tcpdump");
+        let td_args: Vec<&str> = td_cmd
+            .get_args()
+            .map(|a| a.to_str().expect("utf8 arg"))
+            .collect();
+        assert_eq!(
+            td_args,
+            vec![
+                "-Z",
+                "root",
+                "--immediate-mode",
+                "-i",
+                "bridge1",
+                "-U",
+                "-n",
+                "-s",
+                "128",
+                "-w",
+                "-"
+            ]
+        );
+
+        // 5. Fallback to /usr/sbin/tcpdump when /usr/bin/tcpdump is absent.
+        let b = resolve_capture_backend_with(
+            None,
+            DEFAULT_TORCH_CAP_PATHS,
+            DEFAULT_TCPDUMP_PATHS,
+            |p| p == "/usr/sbin/tcpdump",
+        );
+        assert_eq!(
+            b,
+            TorchCaptureBackend::Tcpdump("/usr/sbin/tcpdump".to_string())
+        );
+
+        // 6. Fallback to bare `tcpdump` on PATH when no known path exists.
+        let b = resolve_capture_backend_with(
+            None,
+            DEFAULT_TORCH_CAP_PATHS,
+            DEFAULT_TCPDUMP_PATHS,
+            |_| false,
+        );
+        assert_eq!(b, TorchCaptureBackend::Tcpdump("tcpdump".to_string()));
+    }
+
+    #[test]
+    fn parses_openros_torch_cap_pcap_stream_end_to_end() {
+        let local_mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let peer_mac = [0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB];
+        let id = IfaceIdentity {
+            mac: Some(local_mac),
+            ipv4s: vec![Ipv4Addr::new(10, 0, 0, 1)],
+            ipv6s: vec![],
+        };
+
+        // Little-endian PCAP global header matching openros-torch-cap (magic 0xa1b2c3d4, v2.4, snaplen 128, DLT_EN10MB=1)
+        let mut pcap = Vec::new();
+        pcap.extend_from_slice(&0xA1B2_C3D4u32.to_le_bytes()); // magic
+        pcap.extend_from_slice(&2u16.to_le_bytes()); // version_major
+        pcap.extend_from_slice(&4u16.to_le_bytes()); // version_minor
+        pcap.extend_from_slice(&0i32.to_le_bytes()); // thiszone
+        pcap.extend_from_slice(&0u32.to_le_bytes()); // sigfigs
+        pcap.extend_from_slice(&128u32.to_le_bytes()); // snaplen
+        pcap.extend_from_slice(&1u32.to_le_bytes()); // network (DLT_EN10MB)
+
+        let push_pkt =
+            |out: &mut Vec<u8>, ts_sec: u32, ts_usec: u32, orig_len: u32, frame: &[u8]| {
+                out.extend_from_slice(&ts_sec.to_le_bytes());
+                out.extend_from_slice(&ts_usec.to_le_bytes());
+                out.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+                out.extend_from_slice(&orig_len.to_le_bytes());
+                out.extend_from_slice(frame);
+            };
+
+        // Frame 1 (TX): 10.0.0.1:443 -> 10.0.0.2:50000 (TCP, DSCP 10, orig_len 1500 truncated to 54)
+        let mut f_tx = Vec::new();
+        f_tx.extend_from_slice(&peer_mac);
+        f_tx.extend_from_slice(&local_mac);
+        f_tx.extend_from_slice(&[0x08, 0x00]); // IPv4
+        f_tx.extend_from_slice(&[
+            0x45,
+            10 << 2,
+            0x05,
+            0xDC,
+            0,
+            1,
+            0,
+            0,
+            64,
+            6,
+            0,
+            0,
+            10,
+            0,
+            0,
+            1,
+            10,
+            0,
+            0,
+            2,
+        ]);
+        f_tx.extend_from_slice(&443u16.to_be_bytes());
+        f_tx.extend_from_slice(&50000u16.to_be_bytes());
+        f_tx.extend_from_slice(&[0u8; 16]); // rest of TCP header
+
+        // Frame 2 (RX): 10.0.0.2:50000 -> 10.0.0.1:443 (TCP, DSCP 10, orig_len 60)
+        let mut f_rx = Vec::new();
+        f_rx.extend_from_slice(&local_mac);
+        f_rx.extend_from_slice(&peer_mac);
+        f_rx.extend_from_slice(&[0x08, 0x00]);
+        f_rx.extend_from_slice(&[
+            0x45,
+            10 << 2,
+            0x00,
+            0x2E,
+            0,
+            2,
+            0,
+            0,
+            64,
+            6,
+            0,
+            0,
+            10,
+            0,
+            0,
+            2,
+            10,
+            0,
+            0,
+            1,
+        ]);
+        f_rx.extend_from_slice(&50000u16.to_be_bytes());
+        f_rx.extend_from_slice(&443u16.to_be_bytes());
+        f_rx.extend_from_slice(&[0u8; 16]);
+
+        push_pkt(&mut pcap, 1_700_000_000, 1000, 1500, &f_tx);
+        push_pkt(&mut pcap, 1_700_000_000, 2000, 60, &f_rx);
+
+        let stop = AtomicBool::new(false);
+        let agg = Arc::new(Mutex::new(TorchAggregator::new(
+            TorchFilter::show_all(),
+            Duration::from_secs(5),
+        )));
+        read_pcap_stream(std::io::Cursor::new(pcap), &stop, &agg, &id)
+            .expect("read_pcap_stream must parse openros-torch-cap PCAP stream");
+
+        let snap = {
+            let mut g = agg.lock().expect("lock aggregator");
+            let now = Instant::now() + Duration::from_secs(1);
+            g.snapshot(now)
+        };
+        assert_eq!(snap.rows.len(), 1);
+        let row = &snap.rows[0];
+        assert_eq!(row.eth_proto, Some(0x0800));
+        assert_eq!(row.ip_proto, Some(6));
+        assert_eq!(row.dscp, Some(10));
+        assert_eq!(row.src_ip, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
+        assert_eq!(row.dst_ip, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
+        assert_eq!(row.src_port, Some(443));
+        assert_eq!(row.dst_port, Some(50000));
+        assert!(row.tx_bps > 0 && row.rx_bps > 0);
+        assert_eq!(row.tx_pps, 1);
+        assert_eq!(row.rx_pps, 1);
+    }
+
+    #[test]
+    fn parses_live_openros_torch_cap_self_test_when_built() {
+        let candidate = std::env::var("OPENROS_TORCH_CAP_BIN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../build/native/openros-torch-cap")
+            });
+        if !candidate.is_file() {
+            return;
+        }
+        let out = Command::new(&candidate)
+            .args(["--self-test", "64"])
+            .output()
+            .expect("spawn openros-torch-cap --self-test");
+        assert!(
+            out.status.success(),
+            "openros-torch-cap --self-test failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stop = AtomicBool::new(false);
+        let agg = Arc::new(Mutex::new(TorchAggregator::new(
+            TorchFilter::show_all(),
+            Duration::from_secs(5),
+        )));
+        let id = IfaceIdentity::default();
+        read_pcap_stream(std::io::Cursor::new(out.stdout), &stop, &agg, &id)
+            .expect("read_pcap_stream must accept openros-torch-cap --self-test output");
+        let snap = {
+            let mut g = agg.lock().expect("lock aggregator");
+            g.snapshot(Instant::now() + Duration::from_secs(1))
+        };
+        assert!(
+            !snap.rows.is_empty(),
+            "expected at least one aggregated flow from openros-torch-cap --self-test"
+        );
+        assert!(snap.total_rx_pps + snap.total_tx_pps >= 64);
     }
 }
