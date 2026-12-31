@@ -6,7 +6,7 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 
 ## 1. Pengenalan & Port Default
 
-**OpenROS-Rust** adalah sistem operasi router open-source yang ditulis dengan Rust di atas kernel **Linux 7.3 LTS**. Seluruh layanan manajemen dikemas dalam biner statis multi-call `openrosd` dengan konfigurasi persisten pada partisi `/rw`.
+**OpenROS-Rust** adalah sistem operasi router open-source yang ditulis dengan Rust di atas kernel **Linux `next-20261229`** (`linux-next`). Seluruh layanan manajemen dikemas dalam biner statis multi-call `openrosd` dengan konfigurasi persisten pada partisi `/rw`.
 
 | Layanan | Port | Keterangan |
 |---|---|---|
@@ -220,6 +220,59 @@ Aktifkan **CAPsMAN → Manager → Enabled = yes** di WinBox 4 atau WebFig untuk
 - **Log Cepat O(1), Sinkronisasi Timezone & NTP**: pembacaan log di WinBox 4, WebFig, dan `/log print` menggunakan tailing cepat O(1) dengan deduplikasi serta timestamp yang otomatis mengikuti timezone router (`/system clock set time-zone-name=Asia/Jakarta`). Aturan filter log dikelola via **System → Logging → Rules** (`all`, `info`, `warning`, `error`, `critical`, dll.), sementara klien NTP menyinkronkan waktu secara halus (threshold step `150ms`).
 - **Diagnostik**: `/ping`, `/tool traceroute`, `/tool torch`, Speed Test, Netwatch, Traffic Monitor, Packet Sniffer, Email SMTP, dan PPPoE AC Scan.
 
+### I2C / SMBus & Sensor Kesehatan (`/system i2c` & `/system health`)
+
+OpenROS-Rust menyediakan utilitas **I2C / SMBus murni Rust (`i2cdev`)** tanpa `unsafe` (`#![forbid(unsafe_code)]`) sebagai pengganti `i2cdetect`/`i2cget`/`i2cset`/`i2cdump`:
+
+```text
+# Daftar bus I2C/SMBus beserta perangkat yang terikat driver kernel
+/system i2c print
+
+# Pindai alamat 7-bit pada bus tertentu (otomatis melewati alamat UU/driver)
+/system i2c scan bus=0 first=0x03 last=0x77
+
+# Baca register SMBus (mode: b=byte [default], w=word 16-bit, c=byte tanpa register)
+/system i2c get bus=0 address=0x48 register=0x00 mode=b
+
+# Tulis register SMBus (dilindungi RBAC Policy::Write; ditolak untuk user read-only)
+/system i2c set bus=0 address=0x48 register=0x01 value=0x00 mode=b
+
+# Dump tabel heksadesimal + ASCII untuk rentang register
+/system i2c dump bus=0 address=0x48 start=0x00 end=0xff
+
+# Tampilkan sensor suhu/tegangan/kipas (thermal, hwmon, serta sensor SMBus tanpa duplikasi)
+/system health print
+```
+
+- **Integrasi `/system health`**: membaca sensor `hwmon` yang terpasang di bus SMBus (tanpa duplikasi terhadap `/sys/class/hwmon`) serta memindai secara aman (*read-only*) sensor suhu **JEDEC JC42.4** (`0x18..=0x1F`), dengan kolom metadata `source` berformat `i2c-<bus>@0x<addr>`.
+- **Prasyarat Kernel Linux**: membutuhkan `CONFIG_I2C_CHARDEV=y` (node `/dev/i2c-*` / modul `i2c-dev`) dan `CONFIG_I2C_SMBUS=y` (sudah aktif secara bawaan di `image/kernel.config` dan `image/m90n-iot/kernel.config`), beserta driver adapter SMBus perangkat keras (misalnya `i2c_i801` atau `i2c_piix4`).
+
+### Modem 4G/5G WWAN (`/interface lte`) & Power-On Slot M.2 via I2C
+
+Kernel **`linux-next` (`next-20261229`)** menyertakan driver 4G/5G bawaan (`=y`) untuk **Sierra Wireless EM7430** (Cat-6), **Dell Wireless DW5821e / Foxconn T77W968** (Cat-16), **Fibocom L850-GL / L860-GL / FM350-GL**, **Quectel RM520N / EM160R**, **Sierra EM7455 / EM7565 / EM9190 / EM9291**, dan **Dell DW5930e** (`qmi_wwan`, `cdc_mbim`, `cdc_ncm`, `sierra_net`, `qcserial`, `option`, `mhi_pci_generic`, `mhi_net`, `mhi_wwan_*`, `iosm`, `mtk_t7xx`, `rmnet`, `wwan`).
+
+Untuk perangkat dengan slot M.2 WWAN yang dikontrol melalui GPIO expander I2C (PCA9534/TCA9534, PCA9535/TCA9535, PCF8574, atau register kustom — pada Lenovo M90n-1 IoT pastikan juga BIOS mengatur `Windows Modern Standby = Disabled` dan `LTE Support = For Linux`):
+
+```text
+# 1. Cari GPIO expander I2C secara non-destruktif (0x20..=0x27, 0x38..=0x3f)
+/system i2c m2-power action=discover
+
+# 2. Nyalakan slot M.2, rescan PCIe, dan simpan agar otomatis menyala saat boot-init
+/system i2c m2-power action=on profile=pca9534 bus=0 address=0x20 mask=0x01 reset-pulse-ms=100 settle-ms=1500 pci-rescan=yes persist=yes
+
+# 3. Cek modem terdeteksi (mis. Sierra Wireless EM7430 atau Dell DW5821e) & FCC unlock
+/interface lte print
+/interface lte fcc-unlock lte1
+
+# 4. Atur profil APN, aktifkan koneksi LTE/5G, dan pantau status sinyal
+/interface lte apn add name=isp-lte apn=internet ip-type=ipv4v6 use-peer-dns=yes add-default-route=yes
+/interface lte set lte1 apn-profile=isp-lte auto-fcc-unlock=yes
+/interface lte enable lte1
+/interface lte monitor lte1
+```
+
+Profil M.2 yang disimpan (`persist=yes` atau `action=save`) otomatis dijalankan ulang oleh `openrosd boot-init` sebelum penamaan antarmuka sehingga modem 4G/5G langsung aktif saat router menyala.
+
 ---
 
 ## 9. Upgrade Sistem & Paket Ekstra Modular (`.orospkg`)
@@ -306,6 +359,16 @@ curl -u admin: http://192.168.88.1/rest/user-manager/status
 curl -u admin: http://192.168.88.1/rest/system/security/sbom
 curl -u admin: http://192.168.88.1/rest/system/security/cve-kev
 curl -X POST -u admin: -H "X-OpenROS-Request: 1" http://192.168.88.1/rest/system/security/cve-kev/scan
+
+# I2C / SMBus & System Health (pure-Rust i2cdev)
+curl -u admin: http://192.168.88.1/rest/system/i2c
+curl -u admin: http://192.168.88.1/rest/system/health
+curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/json" \
+  -d '{"bus":0,"address":"0x48","register":"0x01","value":"0x00","mode":"b"}' \
+  http://192.168.88.1/rest/system/i2c/set
+curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/json" \
+  -d '{"command":"/system i2c scan bus=0"}' \
+  http://192.168.88.1/rest/exec
 ```
 
 ---
@@ -348,9 +411,67 @@ python3 scripts/cve_kev_audit.py --generate-sbom --scan \
 # Fast-Rebuild terarah (~1-2 menit untuk Rust/Libs tanpa compile ulang kernel)
 sudo bash scripts/fast-security-rebuild.sh --rust-only <crate> --audit
 sudo bash scripts/fast-security-rebuild.sh --libs-only openssl curl --audit
-sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit
+sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit
 ```
 - **GitHub Actions Harian**: `.github/workflows/security-cve-kev.yml` memindai dependensi setiap hari (02:00 UTC) dan menandai jika ada **CISA KEV** aktif.
+
+---
+
+## 12. Helper Biner Statis Native & Compiler Default FTLC
+
+Seluruh crate Rust di OpenROS-Rust menerapkan `#![forbid(unsafe_code)]`. Untuk operasi raw-socket L2/L3 dan perangkat TAP `/dev/net/tun`, OpenROS-Rust menyertakan **4 helper biner statis x86-64** di `/sbin/` yang dikompilasi secara **default menggunakan [FTLC](https://github.com/rysana-os/ftlc)** menjadi biner ELF statis tanpa dependensi library eksternal (`.so`):
+
+| Helper (`/sbin/`) | Fungsi | Catatan Integrasi |
+| --- | --- | --- |
+| `openros-romon-tx` | Pengirim frame L2 RoMON (`EtherType 0x88BF`) | Default di `romon.rs` memakai mode pipa persisten `--stream <iface>` (fallback otomatis ke mode one-shot) |
+| `openros-romon-rx` | Penerima frame L2 RoMON (`01:80:C2:00:88:BF`) | Streaming `[u16_be len][raw_frame]` ke `stdout` |
+| `openros-torch-cap` | Capture paket PCAP v2.4 untuk `/tool torch` | **Backend default** `/tool torch` (`15.8 KiB` statis), fallback otomatis ke `tcpdump` bila tidak terpasang |
+| `openros-rawio` | Helper multi-call `vrrp`, `l2` (RSTP/MVRP), dan `eoip` | Jalur cepat `/dev/net/tun` TAP ↔ IP proto 47 EoIPv4 serta mode `--bench-eoip` |
+
+### Kompilasi & Benchmark di Build Host
+
+`image/build.sh` otomatis memanggil `native/build-ftlc.sh` untuk membangun dan memasang keempat helper ke `$ROOTFS_DIR/sbin`. Urutan deteksi compiler otomatis:
+
+`OPENROS_CC` → `ftlc` (pada `PATH`) → `$HOME/.ftlc/bin/ftlc` → `$HOME/.local/bin/ftlc` → `musl-gcc` → `gcc` → `clang`.
+
+```bash
+# Bangun seluruh 4 helper statis ke build/native/ (default FTLC, fallback otomatis)
+bash native/build-ftlc.sh
+
+# Aktifkan cache kompilasi FTLC untuk rebuild < 20 ms
+FTLC_CACHE=1 bash native/build-ftlc.sh
+
+# Override compiler secara eksplisit (opsional)
+OPENROS_CC=gcc bash native/build-ftlc.sh
+
+# Jalankan benchmark terukur FTLC vs GCC/Clang (menyimpan JSON ke build/ftlc-bench.json)
+bash native/bench-ftlc.sh
+```
+
+### Ringkasan Benchmark Terverifikasi
+
+Diukur dengan `bash native/bench-ftlc.sh` (`build/ftlc-bench.json`, `2026-12-31T17:57:55Z`) pada `Intel(R) Xeon(R) CPU @ 2.30GHz` (4 core), `Ubuntu 24.04.5 LTS` (`Linux 6.18.65 x86_64`) menggunakan `ftlc 0.5.10`, `gcc 13.3.0`, dan `clang 18.1.3`:
+
+| Metrik | FTLC (default, statis) | GCC (dinamis) | GCC (`-static`) | Clang (dinamis) |
+| --- | ---: | ---: | ---: | ---: |
+| **Waktu kompilasi cold (4 helper)** | **112.21 ms** (7.69x) | 862.42 ms | 1086.49 ms | 1017.47 ms |
+| **Waktu kompilasi cache (`FTLC_CACHE=1`)** | **16.44 ms** (52.46x) | — | — | — |
+| **Total ukuran biner (stripped)** | **52.8 KiB** | 60.5 KiB | 2852.1 KiB (54.0x lebih besar) | 61.2 KiB |
+| **Latensi startup (`--help` × 200)** | **0.895 ms/exec** | 2.517 ms/exec | 2.120 ms/exec | 2.636 ms/exec |
+| **Throughput PCAP Torch (`200k` frame)** | **28.57 Mfps** (2179.5 MiB/s) | 17.82 Mfps | 19.03 Mfps | 22.36 Mfps |
+| **Throughput EoIPv4 (`2M` × 64 B)** | **73.13 Mfps** (37.44 Gbps) | 80.65 Mfps (41.29 Gbps) | 78.77 Mfps (40.33 Gbps) | 69.14 Mfps (35.40 Gbps) |
+
+Untuk panduan instalasi FTLC, referensi lengkap CLI/flag, integrasi CI, tabel benchmark detail, dan pembagian cakupan compiler (`ftlc` vs `rustc`/GCC/Clang), lihat **[docs/FTLC.md](FTLC.md)**.
+
+---
+
+## 13. Image Khusus Lenovo ThinkCentre M90n-1 Nano IoT (ISO & USB Installer — `0.8.1-WO-next-20261229`)
+
+Tersedia profil build bare-metal khusus **Lenovo ThinkCentre M90n-1 Nano IoT** (Whiskey Lake-U fanless) melalui `bash image/build-m90n-iot.sh` dengan penomoran rilis **`<upstream>-WO-<kernel>`** (default: **`0.8.1-WO-next-20261229`**) yang menghasilkan Hybrid BIOS/UEFI **ISO** (`openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64.iso`), image **Direct-Flash USB** GPT UEFI (`-usb.img` / `-usb.img.xz`), dan paket upgrade **`.orospkg`**:
+
+- **Kernel Linux `7.4.0-next-20261229-openros-m90n-iot` (`linux-next`) monolitik (`CONFIG_MODULES=n`)**: diunduh otomatis dari snapshot `git.kernel.org` (`linux-next-next-20261229.tar.gz`; dapat di-override dengan `KERNEL_VERSION=<X.Y.Z>` untuk rilis numerik `cdn.kernel.org`), mencakup driver built-in Intel I219-LM (`e1000e`), Realtek RTL8111H + RTL8125B (`r8169` + firmware `rtl_nic`), SE30 IO Box 2× RTL8153B (`r8152`), M.2 NVMe (`nvme` + `nvme_hwmon`), USB 3.2 UAS, dual RS-232 (`ttyS0`/`ttyS1`), UEFI GOP, sensor termal fanless (`coretemp`, `int340x_thermal`), I2C/SMBus (`CONFIG_I2C_CHARDEV=y`, `CONFIG_I2C_SMBUS=y`, `i2c_i801`), modem 4G/5G WWAN (`EM7430`, `DW5821e`, PCIe MHI/IOSM/T7XX), Intel TCO watchdog, TPM 2.0, dan akselerasi kripto AES-NI/AVX2.
+- **Installer NVMe Interaktif (`/sbin/openros-m90n-install`)**: memilih SSD M.2 internal (`/dev/nvme0n1` / `/dev/nvme1n1`) sambil melindungi flashdisk USB aktif dari penimpaan.
+- Lihat panduan lengkap BIOS/UEFI, cara flash USB (`dd`/Rufus/BalenaEtcher), checksum rilis `0.8.1-WO-next-20261229`, dan instalasi NVMe di **[docs/LENOVO_M90N_IOT.md](LENOVO_M90N_IOT.md)**.
 
 ---
 

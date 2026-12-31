@@ -398,7 +398,7 @@ pub fn render_accel_ppp_conf(snap: &StateSnapshot) -> String {
         conf.push_str("verbose=1\n");
     }
 
-    // Kernel HTB + Police + FQ-CoDel shaper (all built into OpenROS Linux 7.3.1!)
+    // Kernel HTB + Police + FQ-CoDel shaper (all built into OpenROS Linux next-20261229!)
     conf.push_str("\n[shaper]\n");
     conf.push_str("vendor=Mikrotik\n");
     conf.push_str("attr=Mikrotik-Rate-Limit\n");

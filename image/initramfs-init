@@ -1,5 +1,5 @@
 #!/bin/sh
-# Minimal BusyBox initramfs init for OpenROS-Rust (Linux 7.3 LTS).
+# Minimal BusyBox initramfs init for OpenROS-Rust (Linux next-20261229 / linux-next).
 # - Locates boot medium (prefers installed writable disk partition p1 over CD-ROM unless liveiso=1)
 # - Mounts persistent ext4 volume OPENROS-DATA (p2) on /mnt/rw
 # - Applies atomic in-place system/package upgrades (.orospkg or raw system.sqfs) & downgrades before mount

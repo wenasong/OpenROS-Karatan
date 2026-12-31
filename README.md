@@ -6,19 +6,37 @@
 [![Documentation](https://img.shields.io/badge/Dokumentasi%20%2F%20User%20Guide-docs.html-1F1917?style=for-the-badge)](https://dionipe.github.io/OpenROS-Rust/docs.html)
 [![Release](https://img.shields.io/badge/Release-v0.8.1-F27A35?style=for-the-badge)](https://github.com/dionipe/OpenROS-Rust/releases/latest)
 
-**OpenROS-Rust** is a high-performance, memory-safe RouterOS-compatible network operating system written in **Rust**, targeting **Linux 7.3 LTS** (with an OS-abstraction layer in `openros-sys` so alternative backends such as FreeBSD can be added cleanly). It is inspired by and compatible with [PawanOsman/OpenROS](https://github.com/PawanOsman/OpenROS), and includes adapted schema data and a disk-creation script under the MIT License (see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+**OpenROS-Rust** is a high-performance, memory-safe RouterOS-compatible network operating system written in **Rust**, targeting **Linux `next-20261229`** (`linux-next`, with an OS-abstraction layer in `openros-sys` so alternative backends such as FreeBSD can be added cleanly). It is inspired by and compatible with [PawanOsman/OpenROS](https://github.com/PawanOsman/OpenROS), and includes adapted schema data and a disk-creation script under the MIT License (see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 > **Website & Dokumentasi Resmi**
 > - **Website**: https://dionipe.github.io/OpenROS-Rust
 > - **Dokumentasi / User Guide (Online)**: https://dionipe.github.io/OpenROS-Rust/docs.html
 > - **User Guide (Markdown)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+> - **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
 > - **Releases (ISO, `.qcow2` & `.orospkg`)**: https://github.com/dionipe/OpenROS-Rust/releases/latest
 
 ## Goals
 
-- **Low Footprint**: Single multi-call static Rust binary (`openrosd`) + minimal Linux 7.3 LTS rootfs (targeting < 128 MB RAM, instant CLI/daemon startup).
+- **Low Footprint**: Single multi-call static Rust binary (`openrosd`) + minimal Linux `next-20261229` rootfs (targeting < 128 MB RAM, instant CLI/daemon startup).
 - **RouterOS-Compatible UX**: Hierarchical command menus (`/ip address`, `/interface`, `/interface bridge`, `/interface vlan`, `/ip route`, `/ip firewall`, `/routing bgp`, `/mpls ldp`, `/system identity`, etc.), prefix abbreviation (`/ip add pr`), `[find ...]` queries, Safe Mode with transactional rollback, undo/redo history, WinBox 4 (`8291`), WebFig + HTTPS REST API, and RouterOS binary sentence API (`8728`/`8729`).
-- **Modern Linux 7.3 LTS Data Plane**: Native Netlink (`rtnetlink`), `nftables`, WireGuard, **Hybrid Routing (BIRD 3 + FRR MPLS/LDP/OSPF)**, strongSwan IPsec, deterministic `ether1`/`ether2` port naming, and **eBPF/XDP** fast-path forwarding (FastTrack).
+- **Modern Linux `next-20261229` Data Plane**: Native Netlink (`rtnetlink`), `nftables`, WireGuard, **Hybrid Routing (BIRD 3 + FRR MPLS/LDP/OSPF)**, strongSwan IPsec, deterministic `ether1`/`ether2` port naming, and **eBPF/XDP** fast-path forwarding (FastTrack).
+
+## FTLC Native Helpers & Benchmarks
+
+The Rust workspace enforces `#![forbid(unsafe_code)]`, so kernel-boundary raw-socket and TAP shims (`openros-romon-tx` incl. persistent `--stream`, `openros-romon-rx`, `openros-torch-cap` as the default `/tool/torch` capture backend with automatic `tcpdump` fallback, and `openros-rawio` for VRRP/L2/EoIP) live in `native/` and are compiled by default with **[FTLC](https://github.com/rysana-os/ftlc)** into zero-dependency static x86-64 ELFs (with automatic fallback `OPENROS_CC` → `ftlc` → `musl-gcc` → `gcc` → `clang`).
+
+Verified measurements from `bash native/bench-ftlc.sh` (`build/ftlc-bench.json`, `2026-12-31T17:57:55Z`) on `Intel(R) Xeon(R) CPU @ 2.30GHz` (4 cores), `Ubuntu 24.04.5 LTS` (`Linux 6.18.65 x86_64`) comparing `ftlc 0.5.10`, `gcc 13.3.0`, and `clang 18.1.3`:
+
+| Metric | FTLC (default, static) | GCC (dynamic) | GCC (`-static`) | Clang (dynamic) | FTLC Highlight |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Cold compile (all 4 helpers)** | **112.21 ms** | 862.42 ms | 1086.49 ms | 1017.47 ms | **7.69x faster** vs GCC dynamic |
+| **Cached compile (`FTLC_CACHE=1`)** | **16.44 ms** | — | — | — | **52.46x faster** vs GCC dynamic |
+| **Total binary size (all 4, stripped)** | **52.8 KiB** | 60.5 KiB | 2852.1 KiB | 61.2 KiB | **54.0x smaller** than GCC `-static`, zero `.so` deps |
+| **Startup latency (`--help` × 200)** | **0.895 ms/exec** | 2.517 ms/exec | 2.120 ms/exec | 2.636 ms/exec | **2.81x faster** vs GCC dynamic, **2.37x** vs GCC `-static` |
+| **Torch PCAP (`--self-test 200000`)** | **28.57 Mfps** (2179.5 MiB/s) | 17.82 Mfps (1359.6 MiB/s) | 19.03 Mfps (1451.8 MiB/s) | 22.36 Mfps (1705.7 MiB/s) | **15.8 KiB** static helper, fastest PCAP framing |
+| **EoIPv4 encap+decap (`2M` × 64 B)** | **73.13 Mfps** (37.44 Gbps) | 80.65 Mfps (41.29 Gbps) | 78.77 Mfps (40.33 Gbps) | 69.14 Mfps (35.40 Gbps) | Deterministic `csum=0x00000000350ac140` across all 4 |
+
+See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integration, compiler scope, and FTLC installation steps.
 
 ## What's New (`v0.6.x`–`v0.8.1`)
 
@@ -32,6 +50,10 @@
   - **Extended `zram` & Swappiness**: Activates compressed `zram` swap up to `< 512 MiB` RAM (50% for `< 256 MiB`, 25% for `256–512 MiB`) with `vm.swappiness=60`.
   - **`oom_score_adj` & Low-Memory Warnings**: Protects `openrosd` and `dropbear` (`-500`), `BIRD 3`, `FRR`, and `charon` (`-200`) from being OOM-killed first, and emits rate-limited `system,warning` logs when `MemAvailable < max(16 MiB, 10% RAM)`.
   - Also includes Clippy cleanup PR [#14](https://github.com/dionipe/OpenROS-Rust/pull/14) (`tick.is_multiple_of(8)` by @AASHS25).
+
+- **4G/5G WWAN Modems & Pure-Rust I2C M.2 Slot Power Control (`linux-next` `next-20261229`)**: Adds built-in Linux `next-20261229` WWAN drivers (`qmi_wwan`, `cdc_mbim`, `cdc_ncm`, `sierra_net`, `qcserial`, `option`, `qcaux`, `mhi_pci_generic`, `mhi_net`, `mhi_wwan_ctrl`, `mhi_wwan_mbim`, `iosm`, `mtk_t7xx`, `rmnet`, `wwan`, `rfkill`) covering **Sierra Wireless EM7430** (Cat-6), **Dell Wireless DW5821e / Foxconn T77W968** (Cat-16), **Fibocom L850-GL / L860-GL / FM350-GL**, **Quectel EC25 / EM12-G / EM160R / RM500Q / RM520N-GL**, **Sierra EM7455 / EM7565 / EM9190 / EM9291**, and **Dell DW5930e**, plus `/interface lte` (`print|monitor|set|enable|disable|fcc-unlock|m2-power-on`) & `/interface lte apn` (`print|add|set|remove`). Pairs with pure-Rust I2C/SMBus M.2 slot power control (`/system i2c m2-power action=discover|status|on|off|save`, supporting PCA9534/TCA9534, PCA9535/TCA9535, PCF8574, and custom registers) with automatic early `openrosd boot-init` replay before interface naming. See [docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md) for M90n-1 IoT BIOS (`Windows Modern Standby = Disabled`, `LTE Support = For Linux`) and step-by-step setup.
+
+- **Pure-Rust I2C / SMBus Tooling & Health Sensors (`i2cdev`)**: Adds `/system i2c print|scan|get|set|dump|m2-power` (`i2cdetect`/`i2cget`/`i2cset`/`i2cdump` equivalents + M.2 GPIO expander power control) backed by `i2cdev` with zero `unsafe` in the workspace (`#![forbid(unsafe_code)]`), enforcing RBAC `Policy::Write` on `set` and mutating `m2-power` actions while keeping `print`/`scan`/`get`/`dump`/`m2-power action=discover|status` read-only. Exposes REST endpoints (`GET /rest/system/i2c`, `POST /rest/system/i2c/set`, `GET /rest/system/health`, plus `POST /rest/exec` for `scan`/`get`/`dump`) and enriches `/system health print` with deduplicated SMBus `hwmon` sensors plus safe read-only JEDEC JC42.4 thermal probing (`0x18..=0x1F`, tagged `source=i2c-<bus>@0x<addr>`). *Linux kernel note:* requires `CONFIG_I2C_CHARDEV=y` (`/dev/i2c-*`) and `CONFIG_I2C_SMBUS=y` (enabled by default in `image/kernel.config` and `image/m90n-iot/kernel.config`, plus your platform SMBus controller driver such as `i2c_i801`/`i2c_piix4`).
 
 - **SFP/SFP+/SFP28 DDM Diagnostics (`v0.7.23`, Package-Only — PR [#13](https://github.com/dionipe/OpenROS-Rust/pull/13), by @AASHS25)**: Adds `/interface ethernet monitor` with RouterOS-compatible `sfp-*` fields (identity, vendor, link lengths, DDM temperature/voltage/bias/Tx/Rx power, `sfp-rx-loss`, `sfp-tx-fault`, and `eeprom-checksum`) via pure safe Rust `ethtool` generic-netlink (`ETHTOOL_MSG_MODULE_EEPROM_GET`, SFF-8472 decoder).
 
@@ -156,7 +178,7 @@ OpenROS-Rust/
 ├── Cargo.toml                    # Cargo workspace (v0.8.1)
 ├── crates/
 │   ├── openros-model/            # Typed RouterOS values, menu registry, 7.24.8 schema loader
-│   ├── openros-sys/              # OS backend trait & native Linux 7.3 LTS Netlink/sysfs backend
+│   ├── openros-sys/              # OS backend trait & native Linux next-20261229 Netlink/sysfs/i2cdev SMBus backend
 │   ├── openros-store/            # Atomic JSON config persistence (/rw/etc/openros) & undo/redo
 │   ├── openros-firewall/         # RouterOS firewall to nftables translator & atomic applier
 │   ├── openros-daemons/          # Async Rust daemons (SNMP, DHCPv4, DNS, EoIP, RSTP/MSTP, MNDP, scheduler)
@@ -174,12 +196,21 @@ OpenROS-Rust/
 │   └── openros-cli/              # Interactive RouterOS-style console (Tab, F1/?, Ctrl+X Safe Mode)
 ├── bin/
 │   └── openrosd/                 # Single multi-call binary (boot-init, cli, exec, rosapi, rest, winbox, ...)
+├── native/
+│   ├── openros-romon-tx.c        # Static L2 RoMON raw-frame transmitter (one-shot + persistent --stream)
+│   ├── openros-romon-rx.c        # Static L2 RoMON raw-frame receiver (EtherType 0x88BF)
+│   ├── openros-torch-cap.c       # Default /tool/torch static PCAP capture helper (+ --self-test)
+│   ├── openros-rawio.c           # Static multi-call raw-socket/TAP helper (vrrp, l2, eoip, --bench-eoip)
+│   ├── build-ftlc.sh             # Default FTLC static helper builder (auto-fallback: musl-gcc -> gcc -> clang)
+│   └── bench-ftlc.sh             # Reproducible FTLC vs GCC/Clang benchmark suite (Markdown + JSON)
 └── image/
-    ├── kernel.config             # Linux 7.3 LTS minimal router kernel fragment (eBPF/XDP + DRM fbcon)
+    ├── kernel.config             # Linux next-20261229 (linux-next) minimal router kernel fragment (eBPF/XDP + DRM fbcon + I2C/SMBus)
     ├── initramfs-init            # BusyBox initramfs: atomic .orospkg upgrade/rollback + OverlayFS stacking
     ├── isolinux.cfg              # BIOS bootloader configuration
     ├── grub.cfg                  # UEFI bootloader configuration
-    ├── build.sh                  # Hybrid BIOS/UEFI ISO + base .orospkg builder for Linux 7.3 LTS
+    ├── build.sh                  # Hybrid BIOS/UEFI ISO + base .orospkg builder for Linux next-20261229 (linux-next)
+    ├── build-m90n-iot.sh         # Dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + USB .img builder
+    ├── m90n-iot/                 # M90n-1 IoT monolithic kernel config, GRUB/ISOLINUX, initramfs & NVMe installer
     ├── build-extra-pkg.sh        # Reusable single extra package (.orospkg) builder
     └── build-all-extra-pkgs.sh   # Official 8-package extra suite + combined bundle builder
 ```
@@ -211,13 +242,34 @@ Start the RouterOS Binary API server on loopback (default `127.0.0.1:8728`):
 cargo run -p openrosd -- rosapi --listen 127.0.0.1:8728
 ```
 
-## Building a Linux 7.3 LTS Image & Packages
+## Building a Linux `next-20261229` Image & Packages (`0.8.1-WO-next-20261229`)
 
-On a Linux x86_64 host (or WSL2) with root privileges:
+`image/build.sh` and `image/build-m90n-iot.sh` follow upstream `Cargo.toml` versioning (`0.8.1`) with the release suffix **`-WO-<KERNEL_VERSION>`** (`RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.1-WO-next-20261229`**). By default both scripts fetch `linux-next` (`https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz`, building kernel `7.4.0-next-20261229`); pass `KERNEL_VERSION=<X.Y.Z>` (e.g., `KERNEL_VERSION=7.3.1`) to override with a numeric `cdn.kernel.org` release tarball.
+
+`image/build.sh` automatically compiles the four native static helpers in `native/` into `/sbin/` via `native/build-ftlc.sh`, using **FTLC** by default (`OPENROS_CC` → `ftlc` → `$HOME/.ftlc/bin/ftlc` → `$HOME/.local/bin/ftlc` → `musl-gcc` → `gcc` → `clang`). If `ftlc` is not installed on the build host, it falls back cleanly to `musl-gcc`, `gcc`, or `clang` (see [docs/FTLC.md](docs/FTLC.md) for FTLC installation and compiler options).
+
+Build or benchmark the native helpers standalone (no root required):
 
 ```bash
-# Build hybrid BIOS/UEFI ISO + core in-place upgrade package (.orospkg)
+# Build all 4 native static helpers into build/native/ (FTLC default; set FTLC_CACHE=1 to cache)
+bash native/build-ftlc.sh
+
+# Reproduce the FTLC vs GCC/Clang benchmark suite (writes build/ftlc-bench.json)
+bash native/bench-ftlc.sh
+```
+
+On a Linux x86_64 host (or WSL2):
+
+```bash
+# Build generic hybrid BIOS/UEFI ISO + core .orospkg with Linux next-20261229 (0.8.1-WO-next-20261229)
 sudo bash image/build.sh
+
+# Build dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + direct-flash USB .img/.img.xz + .orospkg
+# (See docs/LENOVO_M90N_IOT.md for hardware matrix, BIOS settings, checksums & NVMe install steps)
+bash image/build-m90n-iot.sh
+
+# Override default linux-next kernel with a numeric cdn.kernel.org release (optional)
+KERNEL_VERSION=7.3.1 sudo -E bash image/build.sh
 
 # Build ISO + core .orospkg + all 8 modular extra packages + combined bundle
 sudo BUILD_EXTRA_PKGS=1 bash image/build.sh
@@ -227,11 +279,14 @@ sudo bash image/build-all-extra-pkgs.sh
 sudo bash image/build-all-extra-pkgs.sh extra-tools iot user-manager
 ```
 
-Outputs are written to `build/` with verified checksums in `build/SHA256SUMS`:
-- `build/openros-rust-<version>-x86_64.iso` — Bootable hybrid BIOS/UEFI ISO
-- `build/openros-rust-<version>-x86_64.orospkg` — Base system in-place upgrade archive
-- `build/<extra>-<version>-x86_64.orospkg` — Individual modular extra packages
-- `build/all-extra-packages-<version>-x86_64.tar.gz` — Combined extra packages bundle
+Outputs are written to `build/` with verified checksums in `build/SHA256SUMS` and `build/SHA256SUMS.m90n-iot` (where `<release>` defaults to `0.8.1-WO-next-20261229`):
+- `build/openros-rust-<release>-x86_64.iso` — Bootable generic hybrid BIOS/UEFI ISO
+- `build/openros-rust-<release>-x86_64.orospkg` — Generic base system in-place upgrade archive
+- `build/openros-karatan-m90n-iot-<release>-x86_64.iso` — Lenovo ThinkCentre M90n-1 Nano IoT hybrid BIOS/UEFI ISO
+- `build/openros-karatan-m90n-iot-<release>-x86_64-usb.img` (`.img.xz`) — Lenovo M90n-1 direct-flash UEFI USB installer image
+- `build/openros-karatan-m90n-iot-<release>-x86_64.orospkg` — Lenovo M90n-1 in-place upgrade archive
+- `build/sbom-<release>.cdx.json` — CycloneDX 1.5 SBOM
+- `build/<extra>-<version>-x86_64.orospkg` & `build/all-extra-packages-<version>-x86_64.tar.gz` — Modular extra packages
 
 ## Sponsors
 
@@ -399,7 +454,7 @@ Thank you to everyone who has contributed to **OpenROS-Rust**!
 [![Contributors](https://contrib.rocks/image?repo=dionipe/OpenROS-Rust)](https://github.com/dionipe/OpenROS-Rust/graphs/contributors)
 
 
-See [image/build.sh](image/build.sh), [image/build-all-extra-pkgs.sh](image/build-all-extra-pkgs.sh), and [image/kernel.config](image/kernel.config) for build options.
+See [image/build.sh](image/build.sh), [native/build-ftlc.sh](native/build-ftlc.sh), [image/build-all-extra-pkgs.sh](image/build-all-extra-pkgs.sh), and [image/kernel.config](image/kernel.config) for build options.
 
 ## License & Attribution
 
@@ -412,5 +467,6 @@ Portions of this repository (including `tools/create-data-disk.sh` and the compa
 - **Website**: https://dionipe.github.io/OpenROS-Rust
 - **Dokumentasi / User Guide (Web)**: https://dionipe.github.io/OpenROS-Rust/docs.html
 - **User Guide (Markdown)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
 - **Development Plan**: [docs/PLAN.md](docs/PLAN.md) (Fase 0 – Fase 6)
 

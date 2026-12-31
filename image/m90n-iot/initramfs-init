@@ -1,0 +1,374 @@
+#!/bin/sh
+# OpenROS-Karatan Initramfs Init for Lenovo ThinkCentre M90n-1 Nano IoT (Linux next-20261229 / linux-next)
+# - NVMe-first boot discovery (nvme0n1p1 / nvme1n1p1) so leaving the USB installer
+#   plugged in after installation still boots the internal NVMe SSD unless liveiso=1.
+# - Extended 10s wait for USB 3.2 Gen 2 (xHCI/UAS) flash drives & M.2 NVMe enumeration.
+# - Supports install_nvme=1 kernel arg to launch the interactive NVMe installer on boot.
+# - Full atomic .orospkg upgrade, rollback, and extra-package OverlayFS support.
+set -e
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+ln -sf /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+mkdir -p /mnt/iso /mnt/ro /mnt/rw /mnt/overlay /mnt/newroot /mnt/pkgs /run /tmp
+
+# Adaptive tmpfs sizing based on host MemTotal (v0.8.0: safe on low-RAM boards, spacious on 4-16 GB M90n-1 IoT)
+MEM_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 524288)"
+MEM_MB=$(( ${MEM_KB:-524288} / 1024 ))
+calc_tmpfs_mb() {
+    pct="$1"; min_mb="$2"; max_mb="$3"
+    val=$(( (MEM_MB * pct) / 100 ))
+    [ "$val" -lt "$min_mb" ] && val="$min_mb"
+    [ "$val" -gt "$max_mb" ] && val="$max_mb"
+    echo "$val"
+}
+RUN_MB="$(calc_tmpfs_mb 10 16 256)"
+TMP_MB="$(calc_tmpfs_mb 15 32 512)"
+OVERLAY_MB="$(calc_tmpfs_mb 15 32 256)"
+RW_TMP_MB="$(calc_tmpfs_mb 15 32 256)"
+
+mount -t tmpfs -o "mode=0755,size=${RUN_MB}M" tmpfs /run
+mount -t tmpfs -o "size=${TMP_MB}M" tmpfs /tmp
+
+ROOTFILE="system.sqfs"
+DEBUG_SHELL=""
+FORCE_LIVEISO=""
+INSTALL_NVME=""
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        rootfile=*) ROOTFILE="${arg#rootfile=}" ;;
+        debug=initramfs) DEBUG_SHELL=1 ;;
+        liveiso=1) FORCE_LIVEISO=1 ;;
+        install_nvme=1) INSTALL_NVME=1; FORCE_LIVEISO=1 ;;
+    esac
+done
+
+if [ -n "$DEBUG_SHELL" ]; then
+    echo "OpenROS-Karatan (Lenovo M90n-1 IoT) debug initramfs shell"
+    exec /bin/sh
+fi
+
+# 1. Locate boot medium containing /boot/$ROOTFILE.
+#    - Live / Installer mode: prefer USB installer (OPENROSM90N / OPENROS-M90N / sda / sdb / sr0).
+#    - Normal boot mode: prefer installed internal M.2 NVMe (nvme0n1p1 / nvme1n1p1) over USB.
+find_by_label() {
+    blkid 2>/dev/null | grep "LABEL=\"$1\"" | head -n 1 | cut -d: -f1
+}
+
+FOUND_ISO=0
+BOOT_DEV=""
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -n "$FORCE_LIVEISO" ]; then
+        L_USB="$(find_by_label OPENROSM90N || true)"
+        L_ISO="$(find_by_label OPENROS-M90N || true)"
+        BOOT_CANDIDATES="$L_USB $L_ISO /dev/sda1 /dev/sdb1 /dev/sdc1 /dev/sr0 /dev/cdrom /dev/sda /dev/sdb /dev/sdc /dev/nvme0n1p1 /dev/nvme1n1p1"
+    else
+        L_NVME="$(find_by_label OPENROSBOOT || true)"
+        L_USB="$(find_by_label OPENROSM90N || true)"
+        L_ISO="$(find_by_label OPENROS-M90N || true)"
+        BOOT_CANDIDATES="$L_NVME /dev/nvme0n1p1 /dev/nvme1n1p1 $L_USB $L_ISO /dev/sda1 /dev/sdb1 /dev/sdc1 /dev/sr0 /dev/cdrom /dev/sda /dev/sdb /dev/sdc"
+    fi
+
+    for dev in $BOOT_CANDIDATES; do
+        [ -n "$dev" ] && [ -b "$dev" ] || continue
+        if mount -o ro "$dev" /mnt/iso 2>/dev/null; then
+            if [ -f "/mnt/iso/boot/$ROOTFILE" ]; then
+                FOUND_ISO=1
+                BOOT_DEV="$dev"
+                break
+            fi
+            umount /mnt/iso 2>/dev/null || true
+        fi
+    done
+    [ "$FOUND_ISO" = "1" ] && break
+    sleep 1
+done
+
+[ -f "/mnt/iso/boot/$ROOTFILE" ] || {
+    echo "ERROR: $ROOTFILE not found on NVMe or USB media (Lenovo M90n-1 IoT)"
+    exec /bin/sh
+}
+
+echo "$BOOT_DEV" > /run/openros-boot-dev
+[ -n "$INSTALL_NVME" ] && touch /run/openros-auto-install-nvme
+
+# 2. Discover optional persistent ext4 volume OPENROS-DATA (skip when launching fresh NVMe installer)
+DATA_DEV=""
+if [ -z "$INSTALL_NVME" ]; then
+    L_DATA="$(find_by_label OPENROS-DATA || true)"
+    for dev in $L_DATA /dev/nvme0n1p2 /dev/nvme1n1p2 /dev/sda2 /dev/sdb2 /dev/nvme0n1p1 /dev/nvme1n1p1 /dev/sda1 /dev/sdb1; do
+        [ -n "$dev" ] && [ -b "$dev" ] || continue
+        [ "$dev" = "$BOOT_DEV" ] && continue
+        if mount -t ext4 -o noatime "$dev" /mnt/rw 2>/dev/null; then
+            if [ -f /mnt/rw/.openros-data ] || [ -f /mnt/rw/etc/openros/config.json ]; then
+                DATA_DEV="$dev"
+                break
+            fi
+            umount /mnt/rw 2>/dev/null || true
+        fi
+    done
+fi
+
+is_writable_boot_dev() {
+    case "$BOOT_DEV" in
+        /dev/sr*|/dev/cdrom) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+remount_boot_rw() {
+    mount -o remount,rw /mnt/iso 2>/dev/null && return 0
+    umount /mnt/iso 2>/dev/null || return 1
+    mount -o rw "$BOOT_DEV" /mnt/iso 2>/dev/null
+}
+
+remount_boot_ro() {
+    sync
+    mount -o remount,ro /mnt/iso 2>/dev/null && return 0
+    umount /mnt/iso 2>/dev/null || true
+    mount -o ro "$BOOT_DEV" /mnt/iso 2>/dev/null || true
+}
+
+log_upgrade() {
+    echo "OpenROS-Karatan (M90n-1 IoT): $1"
+    [ -n "$DATA_DEV" ] && echo "$1" > /mnt/rw/upgrade/last-status.txt
+}
+
+apply_system_file() {
+    src="$1"
+    dst_name="$2"
+    dst="/mnt/iso/boot/$dst_name"
+    [ -f "$src" ] || return 0
+    if [ -f "$dst" ]; then
+        h_src="$(sha256sum "$src" 2>/dev/null | awk '{print $1}')"
+        h_dst="$(sha256sum "$dst" 2>/dev/null | awk '{print $1}')"
+        if [ -n "$h_src" ] && [ "$h_src" = "$h_dst" ]; then
+            cp -f "$dst" "${dst}.bak" 2>/dev/null || true
+            return 0
+        fi
+        rm -f "${dst}.new" "${dst}.bak"
+        mv "$dst" "${dst}.bak" || return 1
+    else
+        rm -f "${dst}.new"
+    fi
+    if cp "$src" "$dst" && sync; then
+        return 0
+    fi
+    rm -f "$dst"
+    [ -f "${dst}.bak" ] && mv "${dst}.bak" "$dst" || true
+    sync
+    return 1
+}
+
+# 3. Apply scheduled extra package ops, downgrades, and staged .orospkg updates
+if [ -n "$DATA_DEV" ]; then
+    mkdir -p /mnt/rw/etc/openros /mnt/rw/files /mnt/rw/packages /mnt/rw/upgrade
+    echo "$DATA_DEV" > /run/openros-persistent
+
+    for sched in /mnt/rw/packages/*.schedule; do
+        [ -f "$sched" ] || continue
+        PNAME="$(basename "$sched" .schedule)"
+        ACT="$(cat "$sched" 2>/dev/null | tr -d '\r\n ')"
+        case "$ACT" in
+            uninstall)
+                rm -f "/mnt/rw/packages/${PNAME}.sqfs" "/mnt/rw/packages/${PNAME}.meta" \
+                      "/mnt/rw/packages/${PNAME}.disabled" "$sched"
+                log_upgrade "Removed extra package ${PNAME}"
+                ;;
+            disable)
+                touch "/mnt/rw/packages/${PNAME}.disabled"
+                rm -f "$sched"
+                ;;
+            enable)
+                rm -f "/mnt/rw/packages/${PNAME}.disabled"
+                rm -f "$sched"
+                ;;
+            *)
+                rm -f "$sched"
+                ;;
+        esac
+    done
+
+    if [ -f /mnt/rw/upgrade/downgrade.flag ]; then
+        if is_writable_boot_dev && [ -f "/mnt/iso/boot/${ROOTFILE}.bak" ]; then
+            if remount_boot_rw; then
+                for f_rb in "$ROOTFILE" initramfs.cpio.xz vmlinuz; do
+                    if [ -f "/mnt/iso/boot/${f_rb}.bak" ]; then
+                        mv "/mnt/iso/boot/${f_rb}" "/mnt/iso/boot/${f_rb}.prev" 2>/dev/null || true
+                        mv "/mnt/iso/boot/${f_rb}.bak" "/mnt/iso/boot/${f_rb}"
+                        mv "/mnt/iso/boot/${f_rb}.prev" "/mnt/iso/boot/${f_rb}.bak" 2>/dev/null || true
+                    fi
+                done
+                remount_boot_ro
+                log_upgrade "Downgraded base system from backup"
+            else
+                log_upgrade "ERROR: could not remount $BOOT_DEV rw for downgrade"
+            fi
+        fi
+        rm -f /mnt/rw/upgrade/downgrade.flag
+    fi
+
+    STAGE_DIR="/mnt/rw/upgrade/.stage"
+    for pkg in /mnt/rw/upgrade/*.orospkg /mnt/rw/files/*.orospkg; do
+        [ -f "$pkg" ] || continue
+        PFILE="$(basename "$pkg")"
+        rm -rf "$STAGE_DIR"
+        mkdir -p "$STAGE_DIR" 2>/dev/null || continue
+        if ! tar -xf "$pkg" -C "$STAGE_DIR" 2>/dev/null; then
+            log_upgrade "ERROR: corrupt package ${PFILE}"
+            rm -rf "$STAGE_DIR"
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            continue
+        fi
+        if [ -f "$STAGE_DIR/SHA256SUMS" ]; then
+            if ! (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+                log_upgrade "ERROR: SHA256 verification failed for ${PFILE}"
+                rm -rf "$STAGE_DIR"
+                mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+                continue
+            fi
+        fi
+        KIND=""
+        NAME=""
+        VERSION=""
+        if [ -f "$STAGE_DIR/manifest.env" ]; then
+            while IFS='=' read -r mk mv_val || [ -n "$mk" ]; do
+                mv_val="${mv_val#\"}"
+                mv_val="${mv_val%\"}"
+                mv_val="${mv_val#\'}"
+                mv_val="${mv_val%\'}"
+                case "$mk" in
+                    KIND) KIND="$mv_val" ;;
+                    NAME) NAME="$mv_val" ;;
+                    VERSION) VERSION="$mv_val" ;;
+                esac
+            done < "$STAGE_DIR/manifest.env"
+        fi
+        if [ "$KIND" = "system" ] && [ -f "$STAGE_DIR/system.sqfs" ]; then
+            if ! is_writable_boot_dev; then
+                log_upgrade "ERROR: boot medium $BOOT_DEV is read-only"
+            elif remount_boot_rw; then
+                OK_SYS=1
+                apply_system_file "$STAGE_DIR/system.sqfs" "$ROOTFILE" || OK_SYS=0
+                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/initramfs.cpio.xz" ]; then
+                    apply_system_file "$STAGE_DIR/initramfs.cpio.xz" initramfs.cpio.xz || OK_SYS=0
+                fi
+                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/vmlinuz" ]; then
+                    apply_system_file "$STAGE_DIR/vmlinuz" vmlinuz || OK_SYS=0
+                fi
+                if [ "$OK_SYS" = "1" ]; then
+                    if [ -f "$STAGE_DIR/grub.cfg" ]; then
+                        mkdir -p /mnt/iso/boot/grub 2>/dev/null || true
+                        cp "$STAGE_DIR/grub.cfg" /mnt/iso/boot/grub/grub.cfg 2>/dev/null || true
+                    fi
+                    if [ -f "$STAGE_DIR/BOOTX64.EFI" ]; then
+                        mkdir -p /mnt/iso/EFI/BOOT 2>/dev/null || true
+                        cp "$STAGE_DIR/BOOTX64.EFI" /mnt/iso/EFI/BOOT/BOOTX64.EFI 2>/dev/null || true
+                    fi
+                    remount_boot_ro
+                    rm -f "$pkg"
+                    log_upgrade "Upgraded base system to ${VERSION:-unknown} on ${BOOT_DEV}"
+                else
+                    for f_rb in "$ROOTFILE" initramfs.cpio.xz vmlinuz; do
+                        [ -f "/mnt/iso/boot/${f_rb}.bak" ] && mv -f "/mnt/iso/boot/${f_rb}.bak" "/mnt/iso/boot/${f_rb}" 2>/dev/null || true
+                    done
+                    sync
+                    remount_boot_ro
+                    log_upgrade "ERROR: failed writing upgrade (${PFILE}); rolled back"
+                fi
+            fi
+        elif [ "$KIND" = "extra" ] && [ -n "$NAME" ]; then
+            case "$NAME" in
+                .|..|routeros|system|*[^A-Za-z0-9._-]*)
+                    rm -rf "$STAGE_DIR"
+                    mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+                    continue
+                    ;;
+            esac
+            SQ_SRC=""
+            [ -f "$STAGE_DIR/${NAME}.sqfs" ] && SQ_SRC="$STAGE_DIR/${NAME}.sqfs"
+            [ -z "$SQ_SRC" ] && [ -f "$STAGE_DIR/package.sqfs" ] && SQ_SRC="$STAGE_DIR/package.sqfs"
+            if [ -n "$SQ_SRC" ] && cp "$SQ_SRC" "/mnt/rw/packages/${NAME}.sqfs.new" 2>/dev/null && sync && \
+                mv "/mnt/rw/packages/${NAME}.sqfs.new" "/mnt/rw/packages/${NAME}.sqfs" 2>/dev/null; then
+                [ -f "$STAGE_DIR/manifest.env" ] && cp "$STAGE_DIR/manifest.env" "/mnt/rw/packages/${NAME}.meta" 2>/dev/null || true
+                rm -f "/mnt/rw/packages/${NAME}.disabled" "/mnt/rw/packages/${NAME}.schedule" "$pkg"
+                sync
+                log_upgrade "Installed extra package ${NAME} ${VERSION}"
+            else
+                rm -f "/mnt/rw/packages/${NAME}.sqfs.new"
+                mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            fi
+        else
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+        fi
+        rm -rf "$STAGE_DIR"
+    done
+
+    if [ -f /mnt/rw/files/system.sqfs ]; then
+        if is_writable_boot_dev && remount_boot_rw; then
+            if apply_system_file /mnt/rw/files/system.sqfs "$ROOTFILE"; then
+                remount_boot_ro
+                rm -f /mnt/rw/files/system.sqfs
+                log_upgrade "Upgraded base system from raw system.sqfs"
+            else
+                remount_boot_ro
+            fi
+        fi
+    fi
+fi
+
+# 4. Mount base SquashFS with automatic rollback to .bak if corrupted
+if ! mount -t squashfs -o ro,loop "/mnt/iso/boot/$ROOTFILE" /mnt/ro 2>/dev/null; then
+    if is_writable_boot_dev && [ -f "/mnt/iso/boot/${ROOTFILE}.bak" ]; then
+        if remount_boot_rw; then
+            mv "/mnt/iso/boot/${ROOTFILE}.bak" "/mnt/iso/boot/$ROOTFILE"
+            remount_boot_ro
+        fi
+        mount -t squashfs -o ro,loop "/mnt/iso/boot/$ROOTFILE" /mnt/ro
+        log_upgrade "Rolled back to previous working system image"
+    else
+        echo "ERROR: failed to mount $ROOTFILE"
+        exec /bin/sh
+    fi
+fi
+
+# 5. Mount enabled modular extra packages and stack via OverlayFS
+LOWERDIRS=""
+if [ -n "$DATA_DEV" ] && [ -d /mnt/rw/packages ]; then
+    for sq in /mnt/rw/packages/*.sqfs; do
+        [ -f "$sq" ] || continue
+        PNAME="$(basename "$sq" .sqfs)"
+        [ -f "/mnt/rw/packages/${PNAME}.disabled" ] && continue
+        mkdir -p "/mnt/pkgs/${PNAME}"
+        if mount -t squashfs -o ro,loop "$sq" "/mnt/pkgs/${PNAME}" 2>/dev/null; then
+            LOWERDIRS="/mnt/pkgs/${PNAME}:${LOWERDIRS}"
+            echo "$PNAME" >> /run/openros-extra-packages
+        fi
+    done
+fi
+
+mount -t tmpfs -o "size=${OVERLAY_MB}M" tmpfs /mnt/overlay
+mkdir -p /mnt/overlay/upper /mnt/overlay/work
+mount -t overlay overlay -o "lowerdir=${LOWERDIRS}/mnt/ro,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work" /mnt/newroot
+
+# 6. Attach persistent /rw or fallback tmpfs
+mkdir -p /mnt/newroot/rw
+if [ -n "$DATA_DEV" ]; then
+    mount --move /mnt/rw /mnt/newroot/rw
+else
+    mount -t tmpfs -o "size=${RW_TMP_MB}M" tmpfs /mnt/newroot/rw
+    mkdir -p /mnt/newroot/rw/etc/openros /mnt/newroot/rw/files /mnt/newroot/rw/packages /mnt/newroot/rw/upgrade
+fi
+
+mkdir -p /mnt/newroot/proc /mnt/newroot/sys /mnt/newroot/dev /mnt/newroot/run /mnt/newroot/mnt/iso
+mount --move /proc /mnt/newroot/proc
+mount --move /sys /mnt/newroot/sys
+mount --move /dev /mnt/newroot/dev
+mount --move /run /mnt/newroot/run
+mount --move /mnt/iso /mnt/newroot/mnt/iso
+
+exec switch_root /mnt/newroot /sbin/init

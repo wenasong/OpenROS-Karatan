@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # OpenROS-Rust hybrid BIOS/UEFI ISO image builder
-# Targets: Linux 7.3 LTS (or custom KERNEL_VERSION) + static musl openrosd + BusyBox initramfs + SquashFS/OverlayFS.
+# Targets: Linux next-20261229 (linux-next, or custom KERNEL_VERSION override) + static musl openrosd + BusyBox initramfs + SquashFS/OverlayFS.
 # Run on a Linux x86_64 host (Ubuntu/Debian/WSL2) as root.
 
 set -euo pipefail
@@ -8,16 +8,27 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 
-KERNEL_VERSION="${KERNEL_VERSION:-7.3.1}"
-KERNEL_MAJOR="${KERNEL_VERSION%%.*}"
-KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz}"
+KERNEL_VERSION="${KERNEL_VERSION:-next-20261229}"
+case "$KERNEL_VERSION" in
+    next-*)
+        KERNEL_URL="${KERNEL_URL:-https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-${KERNEL_VERSION}.tar.gz}"
+        KERNEL_TARBALL_NAME="linux-next-${KERNEL_VERSION}.tar.gz"
+        ;;
+    *)
+        KERNEL_MAJOR="${KERNEL_VERSION%%.*}"
+        KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz}"
+        KERNEL_TARBALL_NAME="linux-${KERNEL_VERSION}.tar.xz"
+        ;;
+esac
 CACHE="${OPENROS_RUST_CACHE:-$HOME/.cache/openros-rust}"
 OUT="${ROOT}/build"
 NPROC="${NPROC:-$(nproc 2>/dev/null || echo 4)}"
 RUST_TARGET="${RUST_TARGET:-x86_64-unknown-linux-musl}"
 PKG_VERSION="${PKG_VERSION:-$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")}"
-PKG_VERSION="${PKG_VERSION:-0.3.1}"
-ISO_NAME="${ISO_NAME:-openros-rust-${PKG_VERSION}-x86_64.iso}"
+PKG_VERSION="${PKG_VERSION:-0.8.1}"
+RELEASE_SUFFIX="${RELEASE_SUFFIX:-WO}"
+RELEASE_VERSION="${RELEASE_VERSION:-${PKG_VERSION}${RELEASE_SUFFIX:+-${RELEASE_SUFFIX}}-${KERNEL_VERSION}}"
+ISO_NAME="${ISO_NAME:-openros-rust-${RELEASE_VERSION}-x86_64.iso}"
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -50,23 +61,28 @@ else
 fi
 
 log "Fetching Linux ${KERNEL_VERSION} from ${KERNEL_URL}..."
-TARBALL="$CACHE/linux-${KERNEL_VERSION}.tar.xz"
+TARBALL="$CACHE/${KERNEL_TARBALL_NAME}"
 if [ ! -f "$TARBALL" ]; then
-    curl -fL "$KERNEL_URL" -o "$TARBALL" \
-        || die "Failed to download ${KERNEL_URL}. Override with e.g. KERNEL_VERSION=6.12.22 sudo -E bash image/build.sh"
+    curl -fL "$KERNEL_URL" -o "${TARBALL}.tmp" \
+        || { rm -f "${TARBALL}.tmp"; die "Failed to download ${KERNEL_URL}. Override with e.g. KERNEL_VERSION=next-20261229 (or a release version) sudo -E bash image/build.sh"; }
+    mv "${TARBALL}.tmp" "$TARBALL"
 fi
 
 KSRC="$CACHE/linux-${KERNEL_VERSION}"
-if [ ! -d "$KSRC" ]; then
-    tar -xf "$TARBALL" -C "$CACHE"
+if [ ! -f "$KSRC/Makefile" ]; then
+    rm -rf "$KSRC" "${KSRC}.extract"
+    mkdir -p "${KSRC}.extract"
+    tar -xf "$TARBALL" --strip-components=1 -C "${KSRC}.extract"
+    mv "${KSRC}.extract" "$KSRC"
 fi
 
 VMLINUZ="$OUT/vmlinuz"
 KMOD_CACHE="$CACHE/kmods-${KERNEL_VERSION}"
 KCONF_STAMP="$KSRC/.openros-kconfig.sha256"
 KCONF_HASH="$(sha256sum "$HERE/kernel.config" | awk '{print $1}')"
-if [ -f "$VMLINUZ" ] && [ -d "$KMOD_CACHE/lib/modules" ] && [ -f "$KCONF_STAMP" ] && [ "$(cat "$KCONF_STAMP")" = "$KCONF_HASH" ] && [ "${FORCE_KERNEL_REBUILD:-0}" != "1" ]; then
+if [ -f "$KSRC/arch/x86/boot/bzImage" ] && [ -d "$KMOD_CACHE/lib/modules" ] && [ -f "$KCONF_STAMP" ] && [ "$(cat "$KCONF_STAMP")" = "$KCONF_HASH" ] && [ "${FORCE_KERNEL_REBUILD:-0}" != "1" ]; then
     log "Reusing up-to-date Linux ${KERNEL_VERSION} kernel image & modules ($VMLINUZ)"
+    cp "$KSRC/arch/x86/boot/bzImage" "$VMLINUZ"
 else
     log "Configuring and compiling Linux ${KERNEL_VERSION} with image/kernel.config..."
     make -C "$KSRC" x86_64_defconfig
@@ -151,9 +167,10 @@ done
 bundle_bin_with_libs() {
     local bin_path="$1"
     local dst_path="$2"
+    mkdir -p "$(dirname "$dst_path")"
     cp -L "$bin_path" "$dst_path"
     chmod +x "$dst_path"
-    for lib in $(ldd "$bin_path" | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}'); do
+    for lib in $({ ldd "$bin_path" 2>/dev/null || true; } | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}'); do
         if [ -f "$lib" ]; then
             mkdir -p "$ROOTFS_DIR$(dirname "$lib")"
             cp -L "$lib" "$ROOTFS_DIR$lib"
@@ -164,6 +181,25 @@ bundle_bin_with_libs() {
         cp -L /lib64/ld-linux-x86-64.so.2 "$ROOTFS_DIR/lib64/ld-linux-x86-64.so.2"
     fi
 }
+
+# Optionally bundle 4G/5G WWAN modem control tools (QMI / MBIM / usb_modeswitch) if installed on build host
+for pair in \
+    "qmicli:/usr/bin/qmicli" \
+    "qmi-network:/usr/bin/qmi-network" \
+    "mbimcli:/usr/bin/mbimcli" \
+    "mbim-network:/usr/bin/mbim-network" \
+    "usb_modeswitch:/usr/sbin/usb_modeswitch"; do
+    cmd="${pair%%:*}"
+    dst="${pair#*:}"
+    if p="$(command -v "$cmd" 2>/dev/null || true)" && [ -n "$p" ] && [ -x "$p" ]; then
+        bundle_bin_with_libs "$p" "$ROOTFS_DIR$dst"
+    fi
+done
+for proxy in /usr/libexec/qmi-proxy /usr/libexec/mbim-proxy /usr/lib/libqmi/qmi-proxy /usr/lib/libmbim/mbim-proxy; do
+    if [ -x "$proxy" ]; then
+        bundle_bin_with_libs "$proxy" "$ROOTFS_DIR$proxy"
+    fi
+done
 
 # Bundle nftables (nft + required shared libraries) for live kernel firewall & NAT
 if command -v nft >/dev/null 2>&1; then
@@ -596,6 +632,14 @@ mkdir -p "$ROOTFS_DIR/usr/share/doc/openros"
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$ROOTFS_DIR/usr/share/doc/openros/LICENSE"
 [ -f "$ROOT/THIRD_PARTY_NOTICES.md" ] && cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOTFS_DIR/usr/share/doc/openros/THIRD_PARTY_NOTICES.md"
 
+cat > "$ROOTFS_DIR/etc/openros/release" <<EOF
+RELEASE_VERSION=${RELEASE_VERSION}
+UPSTREAM_VERSION=${PKG_VERSION}
+RELEASE_SUFFIX=${RELEASE_SUFFIX}
+KERNEL_VERSION=${KERNEL_VERSION}
+ARCH=x86_64
+EOF
+
 # Generate embedded CycloneDX SBOM (/etc/openros/sbom.json) for WebFig System -> Security & CVE/KEV
 if command -v python3 >/dev/null 2>&1 && [ -f "$ROOT/scripts/cve_kev_audit.py" ]; then
     log "Generating embedded CycloneDX SBOM (/etc/openros/sbom.json)..."
@@ -603,7 +647,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$ROOT/scripts/cve_kev_audit.py" ]
         --repo-root "$ROOT" \
         --generate-sbom \
         --sbom-out "$ROOTFS_DIR/etc/openros/sbom.json" || true
-    cp "$ROOTFS_DIR/etc/openros/sbom.json" "$OUT/sbom-${PKG_VERSION}.cdx.json" 2>/dev/null || true
+    cp "$ROOTFS_DIR/etc/openros/sbom.json" "$OUT/sbom-${RELEASE_VERSION}.cdx.json" 2>/dev/null || true
 fi
 
 # Generate self-signed TLS certificate for WebFig HTTPS (port 443)
@@ -683,125 +727,12 @@ exec /bin/openrosd cli
 EOF
 chmod +x "$ROOTFS_DIR/bin/openrosd-ssh-shell"
 
-# Tiny static musl L2 RoMON raw-frame transmitter (/sbin/openros-romon-tx <iface>)
-# Reads raw Ethernet frame (EtherType 0x88BF) from stdin and transmits on <iface>.
-if command -v musl-gcc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; then
-    ROMON_CC="gcc"
-    ROMON_FLAGS="-O2"
-    if command -v musl-gcc >/dev/null 2>&1; then
-        ROMON_CC="musl-gcc"
-        ROMON_FLAGS="-O2 -static"
-    fi
-    cat > /tmp/openros-romon-tx.c <<'CEOF'
-#include <arpa/inet.h>
-#include <net/if.h>
-#include <netpacket/packet.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-int main(int argc, char **argv) {
-    if (argc < 2) return 2;
-    unsigned int ifidx = if_nametoindex(argv[1]);
-    if (ifidx == 0) return 3;
-    uint8_t buf[2048];
-    ssize_t n = read(0, buf, sizeof(buf));
-    if (n < 14) return 4;
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(0x88BF));
-    if (fd < 0) return 5;
-    struct sockaddr_ll sll;
-    memset(&sll, 0, sizeof(sll));
-    sll.sll_family = AF_PACKET;
-    sll.sll_ifindex = (int)ifidx;
-    sll.sll_protocol = htons(0x88BF);
-    sll.sll_halen = 6;
-    memcpy(sll.sll_addr, buf, 6);
-    ssize_t sent = sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&sll, sizeof(sll));
-    close(fd);
-    return (sent == n) ? 0 : 6;
-}
-CEOF
-    if $ROMON_CC $ROMON_FLAGS /tmp/openros-romon-tx.c -o "$ROOTFS_DIR/sbin/openros-romon-tx"; then
-        chmod 755 "$ROOTFS_DIR/sbin/openros-romon-tx"
-        strip "$ROOTFS_DIR/sbin/openros-romon-tx" 2>/dev/null || true
-    fi
-    rm -f /tmp/openros-romon-tx.c
-
-    # Tiny static musl L2 RoMON raw-frame receiver (/sbin/openros-romon-rx <iface>)
-    # Binds AF_PACKET SOCK_RAW htons(0x88BF) to <iface>, joins multicast 01:80:C2:00:88:BF,
-    # and writes unbuffered [u16_be len][raw_ethernet_frame] records to stdout.
-    cat > /tmp/openros-romon-rx.c <<'CEOF'
-#include <arpa/inet.h>
-#include <net/if.h>
-#include <netpacket/packet.h>
-#include <stdint.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#ifndef SOL_PACKET
-#define SOL_PACKET 263
-#endif
-#ifndef PACKET_ADD_MEMBERSHIP
-#define PACKET_ADD_MEMBERSHIP 1
-#endif
-#ifndef PACKET_MR_MULTICAST
-#define PACKET_MR_MULTICAST 0
-#endif
-
-int main(int argc, char **argv) {
-    if (argc < 2) return 2;
-    unsigned int ifidx = if_nametoindex(argv[1]);
-    if (ifidx == 0) return 3;
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(0x88BF));
-    if (fd < 0) return 4;
-    struct sockaddr_ll sll;
-    memset(&sll, 0, sizeof(sll));
-    sll.sll_family = AF_PACKET;
-    sll.sll_ifindex = (int)ifidx;
-    sll.sll_protocol = htons(0x88BF);
-    if (bind(fd, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
-        close(fd);
-        return 5;
-    }
-    struct packet_mreq mreq;
-    memset(&mreq, 0, sizeof(mreq));
-    mreq.mr_ifindex = (int)ifidx;
-    mreq.mr_type = PACKET_MR_MULTICAST;
-    mreq.mr_alen = 6;
-    uint8_t mcast[6] = {0x01, 0x80, 0xC2, 0x00, 0x88, 0xBF};
-    memcpy(mreq.mr_address, mcast, 6);
-    setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
-
-    uint8_t buf[2048];
-    for (;;) {
-        ssize_t n = recv(fd, buf + 2, sizeof(buf) - 2, 0);
-        if (n <= 0) break;
-        if (n > 2046) continue;
-        buf[0] = (uint8_t)((n >> 8) & 0xFF);
-        buf[1] = (uint8_t)(n & 0xFF);
-        size_t total = (size_t)n + 2;
-        size_t off = 0;
-        while (off < total) {
-            ssize_t w = write(1, buf + off, total - off);
-            if (w <= 0) {
-                close(fd);
-                return 0;
-            }
-            off += (size_t)w;
-        }
-    }
-    close(fd);
-    return 0;
-}
-CEOF
-    if $ROMON_CC $ROMON_FLAGS /tmp/openros-romon-rx.c -o "$ROOTFS_DIR/sbin/openros-romon-rx"; then
-        chmod 755 "$ROOTFS_DIR/sbin/openros-romon-rx"
-        strip "$ROOTFS_DIR/sbin/openros-romon-rx" 2>/dev/null || true
-    fi
-    rm -f /tmp/openros-romon-rx.c
+# Build static native L2/L3 raw-socket & packet-capture helpers into /sbin
+# (openros-romon-tx, openros-romon-rx, openros-torch-cap, openros-rawio).
+# Uses FTLC as default compiler with automatic fallback via native/build-ftlc.sh.
+if [ -f "$ROOT/native/build-ftlc.sh" ]; then
+    log "Building native static helpers into $ROOTFS_DIR/sbin via native/build-ftlc.sh..."
+    bash "$ROOT/native/build-ftlc.sh" "$ROOTFS_DIR/sbin"
 fi
 ln -sf /rw/files "$ROOTFS_DIR/files"
 
@@ -899,7 +830,7 @@ dmesg -n 1 2>/dev/null || true
 # Start local syslogd so no daemon syslog() call ever falls back to /dev/console (tty1)
 syslogd -O /run/openros-syslog.log -s 256 2>/dev/null || true
 
-echo "Booting OpenROS-Rust (Linux 7.3 LTS)..."
+echo "Booting OpenROS-Rust (Linux next-20261229)..."
 
 # Safely autoload loadable PCI network driver modules (Chelsio, Mellanox, Intel XL710/E810, Broadcom, etc.)
 # Each driver probe runs asynchronously with a bounded wait so a faulty/hanging PCI NIC (e.g. firmware/mailbox hang)
@@ -1214,7 +1145,7 @@ else
         "$ISO_DIR"
 fi
 
-PKG_NAME="openros-rust-${PKG_VERSION}-x86_64.orospkg"
+PKG_NAME="${PKG_NAME:-openros-rust-${RELEASE_VERSION}-x86_64.orospkg}"
 log "Building in-place upgrade package (${PKG_NAME})..."
 PKG_STAGE="$(mktemp -d)"
 cp "$OUT/system.sqfs" "$PKG_STAGE/system.sqfs"
@@ -1229,17 +1160,18 @@ fi
 cat > "$PKG_STAGE/manifest.env" <<EOF
 KIND=system
 NAME=routeros
-VERSION=${PKG_VERSION}
+VERSION=${RELEASE_VERSION}
+UPSTREAM_VERSION=${PKG_VERSION}
 ARCH=x86_64
 BUILD_TIME=$(date -u +%s)
 KERNEL_VERSION=${KERNEL_VERSION}
-DESCRIPTION="OpenROS-Rust Core System (${PKG_VERSION})"
+DESCRIPTION="OpenROS-Rust Core System (${RELEASE_VERSION})"
 EOF
 (cd "$PKG_STAGE" && sha256sum "${PKG_FILES[@]:2}" manifest.env > SHA256SUMS)
 tar -cf "$OUT/$PKG_NAME" -C "$PKG_STAGE" "${PKG_FILES[@]}"
 rm -rf "$PKG_STAGE"
 
-QCOW2_NAME="openros-rust-${PKG_VERSION}-x86_64.qcow2"
+QCOW2_NAME="${QCOW2_NAME:-openros-rust-${RELEASE_VERSION}-x86_64.qcow2}"
 QCOW2_BUILT=0
 if [ "${SKIP_QCOW2:-0}" != "1" ] && command -v qemu-img >/dev/null 2>&1 && command -v sfdisk >/dev/null 2>&1 && command -v mkfs.vfat >/dev/null 2>&1 && command -v mkfs.ext4 >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1; then
     QCOW2_SIZE_MB="${QCOW2_SIZE_MB:-2048}"

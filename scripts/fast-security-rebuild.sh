@@ -3,7 +3,7 @@
 # Rapidly patches & rebuilds only the affected dependency layer when a CVE/CISA KEV hits:
 #   --rust-only [crate...]  : Updates Rust crate(s) in Cargo.lock, rebuilds openrosd + ISO/.orospkg (~1-2 min, reuses kernel)
 #   --libs-only [pkg...]    : Upgrades host system packages/libs, skips Rust & kernel compile, repackages ISO/.orospkg (~45s)
-#   --kernel <7.3.x>        : Bumps KERNEL_VERSION and rebuilds Linux kernel + .ko modules + ISO/.orospkg
+#   --kernel <ver>          : Bumps KERNEL_VERSION (e.g. next-20261229) and rebuilds Linux kernel + .ko modules + ISO/.orospkg
 #   --audit                 : Runs OSV + CISA KEV scan after rebuild
 
 set -euo pipefail
@@ -21,7 +21,7 @@ usage() {
 Usage:
   bash scripts/fast-security-rebuild.sh --rust-only [crate1 crate2 ...] [--audit]
   bash scripts/fast-security-rebuild.sh --libs-only [apt-pkg1 apt-pkg2 ...] [--audit]
-  bash scripts/fast-security-rebuild.sh --kernel <7.3.x> [--audit]
+  bash scripts/fast-security-rebuild.sh --kernel <next-YYYYMMDD|X.Y.Z> [--audit]
 EOF
 }
 
@@ -33,7 +33,7 @@ while [ "$#" -gt 0 ]; do
             MODE="kernel"
             shift
             KERNEL_VER="${1:-}"
-            [ -n "$KERNEL_VER" ] || { echo "ERROR: --kernel requires a version (e.g. 7.3.2)" >&2; exit 1; }
+            [ -n "$KERNEL_VER" ] || { echo "ERROR: --kernel requires a version (e.g. next-20261229)" >&2; exit 1; }
             ;;
         --audit) RUN_AUDIT=1 ;;
         -h|--help) usage; exit 0 ;;

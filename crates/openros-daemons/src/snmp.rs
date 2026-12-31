@@ -119,7 +119,7 @@ impl Default for SnmpState {
             community_addresses: std::collections::BTreeMap::new(),
             sys_name: "OpenROS".into(),
             sys_descr: format!(
-                "RouterOS OpenROS-Rust {} (Linux 7.3 LTS)",
+                "RouterOS OpenROS-Rust {} (Linux next-20261229)",
                 env!("CARGO_PKG_VERSION")
             ),
             sys_contact: String::new(),
@@ -127,7 +127,7 @@ impl Default for SnmpState {
             sys_note: String::new(),
             board_name: "OpenROS-Rust x86_64".into(),
             serial_number: "OPENROS-0001".into(),
-            firmware_version: "7.3.1-openros-rust".into(),
+            firmware_version: "next-20261229-openros-rust".into(),
             uptime_ticks: 0,
             cpu_model: "x86_64 CPU".into(),
             cpu_loads: vec![0],

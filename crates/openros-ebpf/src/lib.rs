@@ -1,7 +1,7 @@
 //! eBPF / XDP FastTrack fast-path engine, `/tool torch` live flow aggregator,
-//! and `/tool traffic-monitor` threshold evaluator for Linux 7.3 LTS.
+//! and `/tool traffic-monitor` threshold evaluator for Linux next-20261229 (`linux-next`).
 //!
-//! Designed to pair with Linux 7.3 LTS XDP / TC BPF maps (`aya`):
+//! Designed to pair with Linux next-20261229 XDP / TC BPF maps (`aya`):
 //! - 5-tuple established-connection fast-path lookup table (`FastTrackTable`) with atomic
 //!   packet/byte accounting and idle timeout eviction.
 //! - High-speed live flow tracker (`TorchAggregator`) for `/tool torch`.

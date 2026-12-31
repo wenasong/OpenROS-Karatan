@@ -1,0 +1,185 @@
+#!/bin/sh
+# OpenROS-Karatan Interactive / Scripted NVMe Installer for Lenovo ThinkCentre M90n-1 Nano IoT
+# Installs a UEFI-native GPT (or --legacy-bios MBR) bootable system onto an internal M.2 NVMe/SATA SSD:
+#   - Partition 1 (256 MiB FAT32 ESP, label OPENROSBOOT): /EFI/BOOT/BOOTX64.EFI + /boot/{vmlinuz,initramfs.cpio.xz,system.sqfs,grub/grub.cfg}
+#   - Partition 2 (rest of disk ext4, label OPENROS-DATA): persistent /rw configuration & packages
+#
+# Usage:
+#   /sbin/openros-m90n-install                          # interactive disk picker
+#   /sbin/openros-m90n-install --disk /dev/nvme0n1 --yes
+#   /sbin/openros-m90n-install --disk /dev/nvme0n1 --legacy-bios --yes
+
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+TARGET_DISK=""
+AUTO_YES=0
+LEGACY_BIOS=0
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --disk)
+            shift
+            TARGET_DISK="${1:-}"
+            ;;
+        --yes|-y)
+            AUTO_YES=1
+            ;;
+        --legacy-bios|--mbr)
+            LEGACY_BIOS=1
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--disk /dev/nvme0n1] [--legacy-bios] [--yes]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+BOOT_DEV="$(cat /run/openros-boot-dev 2>/dev/null || true)"
+BOOT_BASE="$(basename "$BOOT_DEV" | sed 's/p[0-9]*$//; s/[0-9]*$//')"
+
+[ -f /mnt/iso/boot/vmlinuz ] && [ -f /mnt/iso/boot/initramfs.cpio.xz ] && [ -f /mnt/iso/boot/system.sqfs ] || {
+    echo "ERROR: Live boot source files missing under /mnt/iso/boot/." >&2
+    exit 1
+}
+
+echo "================================================================"
+echo "  OpenROS-Karatan Installer — Lenovo ThinkCentre M90n-1 Nano IoT"
+echo "================================================================"
+echo "Active boot medium: ${BOOT_DEV:-unknown} (protected from overwrite)"
+echo ""
+echo "Detected internal target disks:"
+
+CANDIDATES=""
+for blk in /sys/block/nvme* /sys/block/sd*; do
+    [ -d "$blk" ] || continue
+    name="$(basename "$blk")"
+    [ "$name" = "$BOOT_BASE" ] && continue
+    sectors="$(cat "$blk/size" 2>/dev/null || echo 0)"
+    [ "$sectors" -ge 368640 ] || continue # >= 180 MiB
+    gib="$(( sectors / 2097152 ))"
+    mib="$(( sectors / 2048 ))"
+    model="$(cat "$blk/device/model" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//' || echo "unknown")"
+    rem="$(cat "$blk/removable" 2>/dev/null || echo 0)"
+    tag="internal"
+    [ "$rem" = "1" ] && tag="removable/USB"
+    printf "  /dev/%-10s  %6s MiB (~%s GiB)  [%s]  %s\n" "$name" "$mib" "$gib" "$tag" "$model"
+    CANDIDATES="$CANDIDATES /dev/$name"
+done
+
+if [ -z "$CANDIDATES" ]; then
+    echo "ERROR: No eligible target disks (>= 180 MiB) found." >&2
+    exit 1
+fi
+
+if [ -z "$TARGET_DISK" ]; then
+    # Default suggestion: first NVMe disk if present, else first candidate
+    DEFAULT_DISK=""
+    for c in $CANDIDATES; do
+        case "$c" in
+            /dev/nvme*) DEFAULT_DISK="$c"; break ;;
+        esac
+    done
+    [ -z "$DEFAULT_DISK" ] && DEFAULT_DISK="$(echo "$CANDIDATES" | awk '{print $1}')"
+    echo ""
+    printf "Enter target disk to ERASE and install OpenROS-Karatan [%s] (or 'q' to quit): " "$DEFAULT_DISK"
+    read -r ans || ans="q"
+    [ -z "$ans" ] && ans="$DEFAULT_DISK"
+    [ "$ans" = "q" ] || [ "$ans" = "Q" ] && exit 0
+    TARGET_DISK="$ans"
+fi
+
+[ -b "$TARGET_DISK" ] || { echo "ERROR: '$TARGET_DISK' is not a block device." >&2; exit 1; }
+TARGET_BASE="$(basename "$TARGET_DISK")"
+if [ -n "$BOOT_BASE" ] && [ "$TARGET_BASE" = "$BOOT_BASE" ]; then
+    echo "ERROR: Refusing to overwrite active boot device $TARGET_DISK." >&2
+    exit 1
+fi
+
+if [ "$AUTO_YES" != "1" ]; then
+    echo ""
+    echo "WARNING: ALL DATA ON $TARGET_DISK WILL BE PERMANENTLY ERASED!"
+    printf "Type YES to continue: "
+    read -r confirm || confirm=""
+    if [ "$confirm" != "YES" ]; then
+        echo "Aborted."
+        exit 0
+    fi
+fi
+
+case "$TARGET_DISK" in
+    *[0-9]) P1="${TARGET_DISK}p1"; P2="${TARGET_DISK}p2" ;;
+    *)      P1="${TARGET_DISK}1";  P2="${TARGET_DISK}2"  ;;
+esac
+
+for d in "$P1" "$P2" "$TARGET_DISK"; do
+    umount "$d" 2>/dev/null || true
+done
+
+echo "==> Partitioning $TARGET_DISK..."
+if [ "$LEGACY_BIOS" = "1" ]; then
+    /sbin/sfdisk --wipe always --force "$TARGET_DISK" <<'EOF'
+label: dos
+start=2048, size=524288, type=c, bootable
+type=83
+EOF
+else
+    # Pure UEFI GPT (native Lenovo ThinkCentre M90n-1 IoT default)
+    /sbin/sfdisk --wipe always --force "$TARGET_DISK" <<'EOF'
+label: gpt
+start=2048, size=524288, type=U, name="OPENROSBOOT"
+type=L, name="OPENROS-DATA"
+EOF
+fi
+
+blockdev --rereadpt "$TARGET_DISK" 2>/dev/null || true
+i=0
+while [ "$i" -lt 30 ]; do
+    [ -b "$P1" ] && [ -b "$P2" ] && break
+    sleep 1 2>/dev/null || true
+    i=$((i + 1))
+done
+[ -b "$P1" ] && [ -b "$P2" ] || { echo "ERROR: Partitions $P1 / $P2 did not appear." >&2; exit 1; }
+
+echo "==> Formatting $P1 (FAT32 ESP OPENROSBOOT) and $P2 (ext4 OPENROS-DATA)..."
+/sbin/mkfs.vfat -F 32 -n OPENROSBOOT "$P1" >/dev/null
+/sbin/mkfs.ext4 -F -q -L OPENROS-DATA "$P2"
+
+mkdir -p /mnt/install-boot /mnt/install-data
+mount -t vfat "$P1" /mnt/install-boot
+mkdir -p /mnt/install-boot/boot/grub /mnt/install-boot/EFI/BOOT
+cp /mnt/iso/boot/vmlinuz /mnt/install-boot/boot/vmlinuz
+cp /mnt/iso/boot/initramfs.cpio.xz /mnt/install-boot/boot/initramfs.cpio.xz
+cp /mnt/iso/boot/system.sqfs /mnt/install-boot/boot/system.sqfs
+[ -f /usr/lib/openros-boot/grub.cfg ] && cp /usr/lib/openros-boot/grub.cfg /mnt/install-boot/boot/grub/grub.cfg
+[ -f /usr/lib/openros-boot/BOOTX64.EFI ] && cp /usr/lib/openros-boot/BOOTX64.EFI /mnt/install-boot/EFI/BOOT/BOOTX64.EFI
+sync
+umount /mnt/install-boot
+
+if [ "$LEGACY_BIOS" = "1" ] && [ -f /usr/lib/openros-boot/boot.img ] && [ -f /usr/lib/openros-boot/core.img ]; then
+    echo "==> Writing Legacy BIOS GRUB2 boot loader to $TARGET_DISK..."
+    dd if=/usr/lib/openros-boot/boot.img of="$TARGET_DISK" bs=440 count=1 conv=notrunc status=none
+    dd if=/usr/lib/openros-boot/core.img of="$TARGET_DISK" bs=512 seek=1 conv=notrunc status=none
+fi
+
+mount -t ext4 "$P2" /mnt/install-data
+mkdir -p /mnt/install-data/etc/openros /mnt/install-data/files /mnt/install-data/packages /mnt/install-data/upgrade
+printf 'openros-data\n' > /mnt/install-data/.openros-data
+if [ -f /rw/etc/openros/config.json ]; then
+    cp /rw/etc/openros/config.json /mnt/install-data/etc/openros/config.json
+fi
+sync
+umount /mnt/install-data
+
+echo ""
+echo "================================================================"
+echo "  SUCCESS! OpenROS-Karatan installed onto $TARGET_DISK"
+echo "  - Boot ESP : $P1 (OPENROSBOOT)"
+echo "  - Data     : $P2 (OPENROS-DATA)"
+echo "  Remove the USB drive and reboot your Lenovo M90n-1 IoT."
+echo "================================================================"

@@ -2630,7 +2630,7 @@ async function runSecurityScan(){
   const pane = document.getElementById('content-pane');
   toast('Running live OSV.dev + CISA KEV scan against embedded SBOM...');
   if(currentPage === 'system/security'){
-    pane.innerHTML = `<div class="pane-pad"><div class="card"><h3>Scanning SBOM against OSV.dev &amp; CISA KEV Catalog...</h3><p style="color:var(--text-muted);font-size:12.5px">Checking Rust crates (Cargo.lock), bundled system libraries/daemons, and Linux 7.3 LTS kernel. Please wait 5–20 seconds...</p></div></div>`;
+    pane.innerHTML = `<div class="pane-pad"><div class="card"><h3>Scanning SBOM against OSV.dev &amp; CISA KEV Catalog...</h3><p style="color:var(--text-muted);font-size:12.5px">Checking Rust crates (Cargo.lock), bundled system libraries/daemons, and Linux next-20261229 (linux-next) kernel. Please wait 5–20 seconds...</p></div></div>`;
   }
   try{
     lastSecurityReport = await api('POST','/rest/system/security/cve-kev/scan',{});
@@ -2783,7 +2783,7 @@ async function renderSecurityRemediation(){
   const modes = (rep && rep.summary && rep.summary.recommended_rebuild_modes) || [];
   const cmds = modes.length
     ? modes.map(m => `sudo bash scripts/fast-security-rebuild.sh ${m} --audit`).join('\n')
-    : `# No active CVE/KEV rebuild required right now.\n# Available fast-rebuild modes:\nsudo bash scripts/fast-security-rebuild.sh --rust-only <crate> --audit\nsudo bash scripts/fast-security-rebuild.sh --libs-only <apt-pkg> --audit\nsudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit`;
+    : `# No active CVE/KEV rebuild required right now.\n# Available fast-rebuild modes:\nsudo bash scripts/fast-security-rebuild.sh --rust-only <crate> --audit\nsudo bash scripts/fast-security-rebuild.sh --libs-only <apt-pkg> --audit\nsudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit`;
   pane.innerHTML = `
     <div class="pane-pad">
       <div class="card">

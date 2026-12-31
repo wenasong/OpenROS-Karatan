@@ -5,7 +5,7 @@ Zero external dependencies (Python 3 stdlib only).
 Maps all 3 dependency layers of OpenROS-Rust:
   1. Rust crates (Cargo.lock -> crates.io / RustSec / OSV)
   2. Bundled Linux userland binaries & shared libraries (dpkg-query -> Debian/Ubuntu OSV)
-  3. Linux 7.3 LTS kernel (image/build.sh -> Linux OSV)
+  3. Linux next-20261229 (linux-next) kernel (image/build.sh -> Linux OSV)
 
 Cross-references every discovered CVE against the official CISA KEV catalog
 (Known Exploited Vulnerabilities) and computes the fastest targeted rebuild
@@ -91,7 +91,7 @@ def read_kernel_version(repo_root: Path) -> str:
         m = re.search(r'KERNEL_VERSION="\$\{KERNEL_VERSION:-([^}]+)\}"', build_sh.read_text(errors="replace"))
         if m:
             return m.group(1)
-    return "7.3.1"
+    return "next-20261229"
 
 
 def parse_cargo_lock(repo_root: Path) -> list[dict[str, Any]]:
@@ -234,8 +234,15 @@ def collect_bundled_system_packages() -> list[dict[str, Any]]:
         pass
 
     # Add Accel-PPP (compiled from source if cached)
-    accel_cache = Path(os.environ.get("OPENROS_RUST_CACHE", "/root/.cache/openros-rust")) / "accel-ppp-stage"
-    if accel_cache.exists():
+    accel_cache = (
+        Path(os.environ.get("OPENROS_RUST_CACHE", str(Path.home() / ".cache" / "openros-rust")))
+        / "accel-ppp-stage"
+    )
+    try:
+        has_accel = accel_cache.exists()
+    except OSError:
+        has_accel = False
+    if has_accel:
         comps.append(
             {
                 "type": "application",
