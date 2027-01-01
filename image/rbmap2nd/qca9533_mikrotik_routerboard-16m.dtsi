@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Common Device Tree include for Qualcomm Atheros QCA9531/QCA9533
+ * MikroTik RouterBOARD 16 MB SPI NOR Flash devices (e.g. RBmAP2nD).
+ *
+ * Flash layout preserves RouterBOOT bootloader, hard_config (board info,
+ * MAC base, ath9k ART calibration), and soft_config untouched; Linux owns
+ * only the `firmware` partition (16256 KiB = 0x00fe0000).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	aliases {
+		serial0 = &uart;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 earlycon=uart8250,mmio32,0x18020000";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x4000000>; /* 64 MB DDR2 */
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+&uart {
+	status = "okay";
+};
+
+&spi {
+	status = "okay";
+	num-cs = <2>;
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		partitions {
+			compatible = "mikrotik,routerboot-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			routerboot@0 {
+				label = "routerboot";
+				reg = <0x000000 0x020000>;
+				read-only;
+			};
+
+			firmware@20000 {
+				compatible = "openwrt,uimage", "denx,uimage";
+				label = "firmware";
+				reg = <0x020000 0xfe0000>; /* 16256 KiB usable SPI NOR */
+			};
+		};
+	};
+};
+
+&eth0 {
+	status = "okay";
+	phy-handle = <&swphy2>;
+	mtd-mac-address = <&hard_config 0x0010>;
+	mtd-mac-address-increment = <1>;
+
+	gmac-config {
+		device = <&gmac>;
+		switch-phy-swap = <1>;
+	};
+};
+
+&eth1 {
+	status = "okay";
+	mtd-mac-address = <&hard_config 0x0010>;
+	mtd-mac-address-increment = <0>;
+};
+
+&wmac {
+	status = "okay";
+	mtd-mac-address = <&hard_config 0x0010>;
+	mtd-mac-address-increment = <3>;
+};

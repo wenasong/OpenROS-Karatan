@@ -1,0 +1,117 @@
+#!/bin/sh
+# OpenROS-Karatan Initramfs / Preinit for MikroTik RouterBOARD mAP 2nD (RBmAP2nD)
+# Targets: QCA9531/QCA9533 (MIPSBE), 64 MB RAM, 16 MB SPI NOR Flash
+# - Tight tmpfs sizing (/run 4M, /tmp 8M) + 32 MiB LZ4 zram swap
+# - Extracts ath9k Wi-Fi calibration data from RouterBOOT hard_config (wlan_data)
+# - Mounts read-only SquashFS rootfs + writable JFFS2 rootfs_data OverlayFS (or tmpfs in netboot)
+# - Enforces 0700 permissions on /rw/etc/openros & /rw/etc/dropbear and console --login
+set -e
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export OPENROS_LOW_MEM=1
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+ln -sf /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+
+mkdir -p /run /tmp /mnt/ro /mnt/rw /mnt/overlay /mnt/newroot /lib/firmware
+mount -t tmpfs -o mode=0755,size=4M tmpfs /run
+mount -t tmpfs -o mode=1777,size=8M tmpfs /tmp
+
+echo "OpenROS-Karatan RBmAP2nD (MIPSBE 64MB RAM / 16MB SPI NOR, Linux next-20261229) preinit..."
+
+# 1. Enable 32 MiB zram swap immediately to prevent OOM on 64 MB DDR2
+if [ -b /dev/zram0 ]; then
+    echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+    if echo 32M > /sys/block/zram0/disksize 2>/dev/null \
+        && /bin/busybox mkswap /dev/zram0 >/dev/null 2>&1 \
+        && /bin/busybox swapon /dev/zram0 2>/dev/null; then
+        [ -w /proc/sys/vm/swappiness ] && echo 80 > /proc/sys/vm/swappiness 2>/dev/null || true
+    fi
+fi
+
+# 2. Extract ath9k Wi-Fi ART calibration from RouterBOOT hard_config (read-only)
+RB_HARD="/sys/firmware/mikrotik/hard_config"
+if [ -r "$RB_HARD/wlan_data" ]; then
+    dd if="$RB_HARD/wlan_data" of=/lib/firmware/ath9k-eeprom-ahb-18100000.wmac.bin \
+        bs=1 skip=4096 count=1088 2>/dev/null || true
+fi
+
+# 3. Export RBmAP2nD board identity for openrosd
+if [ -r "$RB_HARD/product_name" ]; then
+    tr -d '\0\r\n' < "$RB_HARD/product_name" > /run/openros-board-model 2>/dev/null || true
+fi
+if [ -r "$RB_HARD/mac_base" ]; then
+    tr -d '\0\r\n' < "$RB_HARD/mac_base" > /run/openros-mac-base 2>/dev/null || true
+fi
+
+# 4. Locate MTD rootfs (SquashFS) and rootfs_data (JFFS2) when booted from 16 MB SPI flash.
+#    When netbooted over BOOTP+TFTP as initramfs ELF, /bin/openrosd already lives in initramfs.
+find_mtd_index() {
+    awk -F: -v name="\"$1\"" '$0 ~ name { sub(/^mtd/, "", $1); print $1; exit }' /proc/mtd 2>/dev/null
+}
+
+ROOTFS_IDX="$(find_mtd_index rootfs || true)"
+DATA_IDX="$(find_mtd_index rootfs_data || true)"
+
+if [ -n "$ROOTFS_IDX" ] && [ -b "/dev/mtdblock${ROOTFS_IDX}" ] && mount -t squashfs -o ro "/dev/mtdblock${ROOTFS_IDX}" /mnt/ro 2>/dev/null; then
+    if [ -n "$DATA_IDX" ] && [ -b "/dev/mtdblock${DATA_IDX}" ] && mount -t jffs2 "/dev/mtdblock${DATA_IDX}" /mnt/rw 2>/dev/null; then
+        mkdir -p /mnt/rw/upper /mnt/rw/work /mnt/rw/etc/openros /mnt/rw/etc/dropbear /mnt/rw/files /mnt/rw/upgrade
+        chmod 700 /mnt/rw/etc/openros /mnt/rw/etc/dropbear 2>/dev/null || true
+        mount -t overlay overlay -o "lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work" /mnt/newroot
+        mkdir -p /mnt/newroot/rw
+        mount --move /mnt/rw /mnt/newroot/rw
+    else
+        mount -t tmpfs -o size=12M tmpfs /mnt/overlay
+        mkdir -p /mnt/overlay/upper /mnt/overlay/work
+        mount -t overlay overlay -o "lowerdir=/mnt/ro,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work" /mnt/newroot
+        mkdir -p /mnt/newroot/rw
+        mount -t tmpfs -o size=8M tmpfs /mnt/newroot/rw
+        mkdir -p /mnt/newroot/rw/etc/openros /mnt/newroot/rw/etc/dropbear /mnt/newroot/rw/files /mnt/newroot/rw/upgrade
+        chmod 700 /mnt/newroot/rw/etc/openros /mnt/newroot/rw/etc/dropbear 2>/dev/null || true
+    fi
+
+    mkdir -p /mnt/newroot/proc /mnt/newroot/sys /mnt/newroot/dev /mnt/newroot/run /mnt/newroot/tmp
+    mount --move /proc /mnt/newroot/proc
+    mount --move /sys /mnt/newroot/sys
+    mount --move /dev /mnt/newroot/dev
+    mount --move /run /mnt/newroot/run
+    mount --move /tmp /mnt/newroot/tmp
+    exec switch_root /mnt/newroot /sbin/init
+fi
+
+# Netboot initramfs runtime fallback (when booted via RouterBOOT BOOTP/TFTP before SPI flash install)
+mkdir -p /rw/etc/openros /rw/etc/dropbear /rw/files /rw/upgrade /dev/pts /run/openros-ssh/admin/.ssh
+chmod 700 /rw/etc/openros /rw/etc/dropbear 2>/dev/null || true
+mount -o bind /rw/etc/dropbear /etc/dropbear 2>/dev/null || true
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+hostname OpenROS-RBmAP2nD 2>/dev/null || true
+ip link set lo up 2>/dev/null || true
+
+# Bring up ETH1 (netboot/PoE-In) with safe RouterOS-default LAN IP 192.168.88.1/24 in netboot rescue mode
+for nic in eth1 eth0; do
+    if [ -d "/sys/class/net/$nic" ]; then
+        ip link set "$nic" up 2>/dev/null || true
+    fi
+done
+if [ -d /sys/class/net/eth1 ]; then
+    ip addr replace 192.168.88.1/24 dev eth1 2>/dev/null || true
+fi
+
+if [ -x /sbin/init ] && [ "$$" -eq 1 ]; then
+    exec /sbin/init
+fi
+
+echo "OpenROS-Karatan RBmAP2nD netboot mode (run /sbin/openros-rbmap2nd-install <sysupgrade.bin> to flash 16MB SPI)."
+while true; do
+    if [ -x /bin/openrosd ]; then
+        /bin/openrosd cli --login || true
+    else
+        /bin/sh || true
+    fi
+    sleep 1
+done

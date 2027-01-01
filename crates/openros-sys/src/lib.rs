@@ -8,6 +8,7 @@
 pub mod ethtool_sfp;
 pub mod i2c;
 pub mod linux;
+pub mod routerboard;
 pub mod wwan;
 
 use std::collections::BTreeMap;

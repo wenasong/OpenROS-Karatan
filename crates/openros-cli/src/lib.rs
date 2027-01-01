@@ -117,6 +117,8 @@ pub fn format_colored_candidate(candidate: &str) -> String {
             | "monitor"
             | "fcc-unlock"
             | "m2-power-on"
+            | "poe-out"
+            | "usb-power-reset"
     ) {
         format!("{MAGENTA_BOLD}{candidate}{RESET}")
     } else {
@@ -1077,6 +1079,8 @@ fn parameters_for(menu: &MenuSpec, verb: &str) -> Vec<&'static str> {
         ("system/i2c", _) => vec![
             "bus", "address", "register", "value", "mode", "first", "last", "start", "end",
         ],
+        ("system/routerboard", "poe-out") => vec!["enabled"],
+        ("system/routerboard", "usb-power-reset") => vec!["duration-ms"],
         ("interface/lte", "set" | "enable" | "disable" | "monitor" | "fcc-unlock") => vec![
             "numbers",
             "name",
@@ -2121,6 +2125,17 @@ mod tests {
             apn_ips,
             vec!["ipv4".to_string(), "ipv4v6".to_string(), "ipv6".to_string()]
         );
+
+        // MikroTik RouterBOARD tab completion
+        let (_, rb_verbs) = complete_line_with_context("/system/routerboard p", &[], &ifaces);
+        assert!(rb_verbs.contains(&"poe-out".to_string()));
+        assert!(rb_verbs.contains(&"print".to_string()));
+        let (_, rb_poe_vals) =
+            complete_line_with_context("/system/routerboard poe-out enabled=", &[], &ifaces);
+        assert_eq!(rb_poe_vals, vec!["yes".to_string(), "no".to_string()]);
+        let (_, rb_usb_params) =
+            complete_line_with_context("/system/routerboard usb-power-reset ", &[], &ifaces);
+        assert!(rb_usb_params.contains(&"duration-ms=".to_string()));
 
         // Syntax highlighting applies ANSI colors to menus, verbs, params, and invalid tokens
         let hi = highlight_routeros_line("/ip/address add interface=ether1", &[]);

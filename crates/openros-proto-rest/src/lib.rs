@@ -14,11 +14,12 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use openros_auth::{AuthStore, Policy};
 use openros_engine::Engine;
+use openros_proto_rosapi::ServerConfig;
 use openros_sys::SystemBackend;
-use rustls::ServerConfig;
 use serde_json::{Value as JsonValue, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+#[cfg(feature = "tls")]
 use tokio_rustls::TlsAcceptor;
 
 mod portals;
@@ -2497,6 +2498,8 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                             | "send"
                             | "fcc-unlock"
                             | "m2-power-on"
+                            | "poe-out"
+                            | "usb-power-reset"
                     )
             });
             if is_mutating_segment {
@@ -3447,26 +3450,42 @@ pub async fn serve_async<B: SystemBackend + 'static>(
     auth: Arc<Mutex<AuthStore>>,
     tls: Option<Arc<ServerConfig>>,
 ) -> io::Result<()> {
+    #[cfg(not(feature = "tls"))]
+    if tls.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TLS (www-ssl/api-ssl) disabled in embedded/no-tls build",
+        ));
+    }
+
     let listener = TcpListener::bind(addr).await?;
+    #[cfg(feature = "tls")]
     let acceptor = tls.map(TlsAcceptor::from);
+    #[cfg(feature = "tls")]
+    let is_tls = acceptor.is_some();
+    #[cfg(not(feature = "tls"))]
+    let is_tls = false;
+
     eprintln!(
         "openros-rest ({}) listening on {addr}",
-        if acceptor.is_some() { "HTTPS" } else { "HTTP" }
+        if is_tls { "HTTPS" } else { "HTTP" }
     );
     loop {
         let (stream, peer) = listener.accept().await?;
         let peer_ip = peer.ip().to_string();
         let engine = Arc::clone(&engine);
         let auth = Arc::clone(&auth);
+        #[cfg(feature = "tls")]
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
+            #[cfg(feature = "tls")]
             if let Some(acc) = acceptor {
                 if let Ok(tls_stream) = acc.accept(stream).await {
                     let _ = handle_conn(tls_stream, peer_ip, "www-ssl", engine, auth).await;
                 }
-            } else {
-                let _ = handle_conn(stream, peer_ip, "www", engine, auth).await;
+                return;
             }
+            let _ = handle_conn(stream, peer_ip, "www", engine, auth).await;
         });
     }
 }
@@ -4683,6 +4702,8 @@ mod tests {
             "/rest/ip/firewall/address-list/set/*1/comment=hacked",
             "/rest/ip/firewall/address-list/remove/*1",
             "/rest/system/reboot",
+            "/rest/system/routerboard/poe-out",
+            "/rest/system/routerboard/usb-power-reset",
         ] {
             let req = HttpRequest {
                 method: "GET".into(),

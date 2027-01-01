@@ -240,6 +240,24 @@ pub const MENUS: &[MenuSpec] = &[
         description: "Linux I2C / SMBus bus discovery, scanning, register read/write, dumps, and M.2 slot power (pure Rust i2cdev)",
     },
     MenuSpec {
+        path: "system/routerboard",
+        singleton: true,
+        columns: &[
+            "model",
+            "arch",
+            "board-identifier",
+            "serial-number",
+            "mac-base",
+            "firmware-version",
+            "flash-size",
+            "firmware-partition",
+            "poe-out",
+            "usb-power",
+        ],
+        verbs: &["print", "poe-out", "usb-power-reset"],
+        description: "MikroTik RouterBOARD hardware metadata, 16 MB SPI NOR MTD layout, ETH2 PoE-Out, and USB power reset",
+    },
+    MenuSpec {
         path: "system/resource/cpu",
         singleton: false,
         columns: &["cpu", "load", "irq", "disk"],
@@ -2001,6 +2019,9 @@ mod tests {
         assert!(find_menu("ip/address").is_some());
         let i2c_menu = find_menu("system/i2c").unwrap();
         assert!(i2c_menu.verbs.contains(&"m2-power"));
+        let rb_menu = find_menu("system/routerboard").unwrap();
+        assert!(rb_menu.verbs.contains(&"poe-out"));
+        assert!(rb_menu.verbs.contains(&"usb-power-reset"));
         let lte_menu = find_menu("interface/lte").unwrap();
         assert!(lte_menu.verbs.contains(&"fcc-unlock"));
         assert!(lte_menu.verbs.contains(&"m2-power-on"));

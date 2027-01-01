@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["tls"]
+tls = ["openros-proto-rest/tls", "openros-proto-rosapi/tls"]
+
 [dependencies]
 openros-auth = { path = "../../crates/openros-auth" }
 openros-backup = { path = "../../crates/openros-backup" }
@@ -13,8 +17,8 @@ openros-ebpf = { path = "../../crates/openros-ebpf" }
 openros-engine = { path = "../../crates/openros-engine" }
 openros-firewall = { path = "../../crates/openros-firewall" }
 openros-model = { path = "../../crates/openros-model" }
-openros-proto-rest = { path = "../../crates/openros-proto-rest" }
-openros-proto-rosapi = { path = "../../crates/openros-proto-rosapi" }
+openros-proto-rest = { path = "../../crates/openros-proto-rest", default-features = false }
+openros-proto-rosapi = { path = "../../crates/openros-proto-rosapi", default-features = false }
 openros-proto-winbox = { path = "../../crates/openros-proto-winbox" }
 openros-routing = { path = "../../crates/openros-routing" }
 openros-script = { path = "../../crates/openros-script" }

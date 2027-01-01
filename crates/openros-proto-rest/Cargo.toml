@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["tls"]
+tls = ["openros-proto-rosapi/tls", "dep:tokio-rustls"]
+
 [dependencies]
 base64 = { workspace = true }
 openros-auth = { path = "../openros-auth" }
@@ -11,12 +15,12 @@ openros-cli = { path = "../openros-cli" }
 openros-daemons = { path = "../openros-daemons" }
 openros-engine = { path = "../openros-engine" }
 openros-firewall = { path = "../openros-firewall" }
+openros-proto-rosapi = { path = "../openros-proto-rosapi", default-features = false }
 openros-routing = { path = "../openros-routing" }
 openros-sys = { path = "../openros-sys" }
-rustls = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
-tokio-rustls = { workspace = true }
+tokio-rustls = { workspace = true, optional = true }
 
 [lints]
 workspace = true

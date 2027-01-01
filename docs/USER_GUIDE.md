@@ -493,4 +493,20 @@ Tersedia profil build bare-metal khusus **Lenovo ThinkCentre M90n-1 Nano IoT** (
 
 ---
 
+## 14. MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`, MIPSBE 16 MB SPI NOR / 64 MB RAM)
+
+OpenROS-Karatan juga mendukung cross-build untuk **MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`)** (QCA9531/QCA9533 `ath79`, MIPS32r2 BE soft-float, 64 MB RAM, 16 MB SPI NOR Flash) melalui `bash image/build-rbmap2nd.sh`:
+
+- **Profil Ringkas Tanpa `ring` (`[profile.release-embedded]` + `--no-default-features`)**: Menghilangkan dependensi `rustls`/`ring` pada target soft-float `mips-unknown-linux-musl` (sambil mempertahankan TLS penuh pada build x86_64 default), mengaktifkan Tokio runtime 1-worker (`OPENROS_LOW_MEM=1`) dan tier conntrack 64 MB (`<= 96 MiB` → `4.096` entri / `1.024` bucket).
+- **Anggaran Flash SPI 16 MB Ketat**: Membatasi `sysupgrade.bin` `<= 15.232 KiB` (`>= 1 MiB` cadangan JFFS2 `rootfs_data`) dan **tidak pernah menyentuh** partisi `mtd0`/`routerboot`/`hard_config`/`soft_config` (MAC pabrik & kalibrasi Wi-Fi `ath9k` ART tetap aman).
+- **Kontrol Hardware RouterBOARD (`/system routerboard`)**:
+```text
+/system routerboard print
+/system routerboard poe-out enabled=yes
+/system routerboard usb-power-reset duration-ms=2000
+```
+- **Instalasi & Recovery**: Netboot ELF lewat `ETH1` menggunakan `sudo bash image/rbmap2nd/netboot-server.sh <iface> <initramfs.elf>`, lalu flash persisten melalui `/sbin/openros-rbmap2nd-install <sysupgrade.bin> --backup-routerboot /tmp/rb-backup.bin`. Panduan lengkap tersedia di **[docs/MIKROTIK_RBMAP2ND.md](MIKROTIK_RBMAP2ND.md)**.
+
+---
+
 *OpenROS-Rust adalah proyek independen dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.*

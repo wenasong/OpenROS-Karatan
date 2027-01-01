@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Device Tree Source for MikroTik RouterBOARD mAP 2nD (RBmAP2nD)
+ *
+ * Hardware:
+ *   - SoC     : Qualcomm Atheros QCA9531 / QCA9533 (MIPS32r2 BE, 24Kc, 650 MHz)
+ *   - RAM     : 64 MB DDR2
+ *   - Flash   : 16 MB SPI NOR (firmware = 16256 KiB)
+ *   - ETH1    : eth1 (PoE-In + RouterBOOT BOOTP/TFTP netboot)
+ *   - ETH2    : eth0 (switch-phy-swap = <1>, Passive PoE-Out 500 mA via SoC gpio 14)
+ *   - Wi-Fi   : 2.4 GHz 802.11b/g/n 2x2 MIMO (ath9k, RouterBOOT hard_config wlan_data)
+ *   - USB     : microUSB 2.0 host (ehci-platform, power via 74HC595 gpio_ext 5 active-low)
+ *   - Expander: Fairchild 74HC595 shift register on SPI CS1 (LEDs + USB power)
+ */
+
+/dts-v1/;
+
+#include "qca9533_mikrotik_routerboard-16m.dtsi"
+
+/ {
+	compatible = "mikrotik,routerboard-map-2nd", "qca,qca9533";
+	model = "MikroTik RouterBOARD mAP 2nD";
+
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_user;
+		led-running = &led_power;
+		led-upgrade = &led_user;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: power {
+			label = "green:power";
+			gpios = <&gpio 4 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+
+		eth1 {
+			label = "green:eth_1";
+			gpios = <&gpio_ext 0 GPIO_ACTIVE_LOW>;
+		};
+
+		eth2 {
+			label = "green:eth_2";
+			gpios = <&gpio_ext 1 GPIO_ACTIVE_LOW>;
+		};
+
+		poe_out {
+			label = "red:poe_out";
+			gpios = <&gpio_ext 2 GPIO_ACTIVE_LOW>;
+		};
+
+		led_user: user {
+			label = "green:user";
+			gpios = <&gpio_ext 3 GPIO_ACTIVE_LOW>;
+		};
+
+		wlan {
+			label = "green:wlan";
+			gpios = <&gpio_ext 4 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "phy0tpt";
+		};
+
+		ap_cap {
+			label = "green:ap_cap";
+			gpios = <&gpio_ext 6 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	gpio-export {
+		compatible = "gpio-export";
+
+		usb_power {
+			gpio-export,name = "usb-power";
+			gpio-export,output = <0>; /* Active-low: 0 = USB 5V ON */
+			gpios = <&gpio_ext 5 GPIO_ACTIVE_LOW>;
+		};
+
+		enable_poe {
+			gpio-export,name = "enable-poe";
+			gpio-export,output = <0>; /* Active-high: 0 = ETH2 PoE-Out OFF by default */
+			gpios = <&gpio 14 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&pinmux {
+	pmx_spi_cs1: pinmux_spi_cs1 {
+		pinctrl-single,bits = <0x8 0x0a000000 0xff000000>;
+	};
+};
+
+&spi {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pmx_spi_cs1>;
+
+	gpio_ext: gpio-expander@1 {
+		compatible = "fairchild,74hc595";
+		reg = <1>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		registers-number = <1>;
+		spi-max-frequency = <10000000>;
+		enable-gpios = <&gpio 11 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&usb0 {
+	status = "okay";
+};
+
+&usb_phy {
+	status = "okay";
+};

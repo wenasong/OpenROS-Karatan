@@ -3211,6 +3211,161 @@ impl<B: SystemBackend> Engine<B> {
                     )),
                 }
             }
+            ("system/routerboard", "print") => {
+                let info = openros_sys::routerboard::read_routerboard_info();
+                let mut lines = vec![
+                    format!("           arch: {}", info.arch),
+                    format!("          model: {}", info.model),
+                ];
+                if let Some(bid) = &info.board_identifier {
+                    lines.push(format!("  board-id     : {bid}"));
+                }
+                if let Some(sn) = &info.serial_number {
+                    lines.push(format!("  serial-number: {sn}"));
+                }
+                if let Some(mac) = &info.mac_base {
+                    lines.push(format!("       mac-base: {mac}"));
+                }
+                if let Some(fw) = &info.firmware_version {
+                    lines.push(format!("  current-fw   : {fw}"));
+                }
+                if info.flash_total_bytes > 0 {
+                    lines.push(format!(
+                        "     flash-size: {} KiB ({} bytes)",
+                        info.flash_total_bytes / 1024,
+                        info.flash_total_bytes
+                    ));
+                }
+                if let Some(fw_bytes) = info.firmware_partition_bytes {
+                    lines.push(format!(
+                        "  firmware-part: {} KiB ({} bytes)",
+                        fw_bytes / 1024,
+                        fw_bytes
+                    ));
+                }
+                if let Some(poe) = info.poe_out_state {
+                    lines.push(format!(
+                        "        poe-out: {}",
+                        if poe { "on" } else { "off" }
+                    ));
+                }
+                if let Some(usb) = info.usb_power_state {
+                    lines.push(format!(
+                        "      usb-power: {}",
+                        if usb { "on" } else { "off" }
+                    ));
+                }
+                if !info.mtd_partitions.is_empty() {
+                    lines.push("  mtd-partitions:".into());
+                    for p in &info.mtd_partitions {
+                        lines.push(format!(
+                            "    {:<5} {:>6} KiB  erase={:>3} KiB  {}",
+                            p.dev,
+                            p.size_bytes / 1024,
+                            p.erasesize_bytes / 1024,
+                            p.name
+                        ));
+                    }
+                }
+                let mut row = BTreeMap::new();
+                row.insert(".id".into(), "*RB0".into());
+                row.insert("arch".into(), info.arch);
+                row.insert("model".into(), info.model);
+                if let Some(bid) = info.board_identifier {
+                    row.insert("board-identifier".into(), bid);
+                }
+                if let Some(sn) = info.serial_number {
+                    row.insert("serial-number".into(), sn);
+                }
+                if let Some(mac) = info.mac_base {
+                    row.insert("mac-base".into(), mac);
+                }
+                if let Some(fw) = info.firmware_version {
+                    row.insert("firmware-version".into(), fw);
+                }
+                row.insert(
+                    "flash-total-bytes".into(),
+                    info.flash_total_bytes.to_string(),
+                );
+                if let Some(fw_bytes) = info.firmware_partition_bytes {
+                    row.insert("firmware-partition-bytes".into(), fw_bytes.to_string());
+                }
+                if let Some(poe) = info.poe_out_state {
+                    row.insert("poe-out".into(), if poe { "yes" } else { "no" }.into());
+                }
+                if let Some(usb) = info.usb_power_state {
+                    row.insert("usb-power".into(), if usb { "yes" } else { "no" }.into());
+                }
+                let mtd_summary = info
+                    .mtd_partitions
+                    .iter()
+                    .map(|p| format!("{}:{}({}K)", p.dev, p.name, p.size_bytes / 1024))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !mtd_summary.is_empty() {
+                    row.insert("mtd-partitions".into(), mtd_summary);
+                }
+                Ok(CommandOutput {
+                    text: format!("{}\n", lines.join("\n")),
+                    rows: vec![row],
+                })
+            }
+            ("system/routerboard", "poe-out") => {
+                let raw_en = kv
+                    .get("enabled")
+                    .or_else(|| positional.first())
+                    .ok_or("usage: /system routerboard poe-out enabled=yes|no")?;
+                let enabled = parse_bool_flag_opt(Some(raw_en))?.unwrap_or(false);
+                let msg = if self.backend.backend_name() == "mock" {
+                    format!(
+                        "PoE-Out {} (mock)",
+                        if enabled { "enabled" } else { "disabled" }
+                    )
+                } else {
+                    openros_sys::routerboard::set_poe_out(enabled)?
+                };
+                let mut row = BTreeMap::new();
+                row.insert("poe-out".into(), if enabled { "yes" } else { "no" }.into());
+                row.insert("status".into(), msg.clone());
+                Ok(CommandOutput {
+                    text: format!("{msg}\n"),
+                    rows: vec![row],
+                })
+            }
+            ("system/routerboard", "usb-power-reset") => {
+                let duration_ms: u64 = match kv.get("duration-ms").or_else(|| positional.first()) {
+                    Some(raw) => raw.trim().parse::<u64>().map_err(|_| {
+                        format!(
+                            "invalid duration-ms '{raw}' (expected integer {}..={})",
+                            openros_sys::routerboard::MIN_USB_RESET_MS,
+                            openros_sys::routerboard::MAX_USB_RESET_MS
+                        )
+                    })?,
+                    None => 2000,
+                };
+                if !(openros_sys::routerboard::MIN_USB_RESET_MS
+                    ..=openros_sys::routerboard::MAX_USB_RESET_MS)
+                    .contains(&duration_ms)
+                {
+                    return Err(format!(
+                        "duration-ms {duration_ms} out of range (allowed {}..={} ms)",
+                        openros_sys::routerboard::MIN_USB_RESET_MS,
+                        openros_sys::routerboard::MAX_USB_RESET_MS
+                    ));
+                }
+                let msg = if self.backend.backend_name() == "mock" {
+                    format!("USB power reset pulsed for {duration_ms} ms (mock)")
+                } else {
+                    openros_sys::routerboard::pulse_usb_power_reset(duration_ms)?
+                };
+                let mut row = BTreeMap::new();
+                row.insert("duration-ms".into(), duration_ms.to_string());
+                row.insert("status".into(), msg.clone());
+                Ok(CommandOutput {
+                    text: format!("{msg}\n"),
+                    rows: vec![row],
+                })
+            }
             ("system/resource/cpu", "print") => {
                 let rows = read_resource_cpu_rows();
                 let mut lines = vec![" #  CPU   LOAD   IRQ   DISK".to_string()];
@@ -16355,5 +16510,117 @@ mod tests {
         engine
             .execute("/user set other group=read", "Mixradius")
             .unwrap();
+    }
+
+    #[test]
+    fn system_routerboard_print_and_rbac() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute("/user add name=viewer group=read password=pw", "admin")
+            .unwrap();
+        engine
+            .execute("/user add name=operator group=write password=pw", "admin")
+            .unwrap();
+
+        // Read-only user can inspect RouterBOARD info
+        let out = engine
+            .execute("/system routerboard print", "viewer")
+            .expect("read-only user should be allowed to print routerboard info");
+        assert!(out.text.contains("arch:"));
+        assert!(out.text.contains("model:"));
+        assert_eq!(out.rows.len(), 1);
+        assert!(out.rows[0].contains_key("arch"));
+        assert!(out.rows[0].contains_key("model"));
+
+        // Read-only user is blocked from mutating PoE-Out and USB power reset
+        let err_poe = engine
+            .execute("/system routerboard poe-out enabled=yes", "viewer")
+            .expect_err("read-only user must not toggle PoE-Out");
+        assert!(err_poe.contains("not enough permissions"));
+
+        let err_usb = engine
+            .execute(
+                "/system routerboard usb-power-reset duration-ms=500",
+                "viewer",
+            )
+            .expect_err("read-only user must not reset USB power");
+        assert!(err_usb.contains("not enough permissions"));
+
+        // Write user can toggle PoE-Out and pulse USB power reset
+        let poe_on = engine
+            .execute("/system routerboard poe-out enabled=yes", "operator")
+            .expect("write user should be allowed to toggle PoE-Out");
+        assert_eq!(
+            poe_on.rows[0].get("poe-out").map(String::as_str),
+            Some("yes")
+        );
+
+        let poe_off = engine
+            .execute("/system routerboard poe-out enabled=no", "operator")
+            .expect("write user should be allowed to disable PoE-Out");
+        assert_eq!(
+            poe_off.rows[0].get("poe-out").map(String::as_str),
+            Some("no")
+        );
+
+        let usb = engine
+            .execute(
+                "/system routerboard usb-power-reset duration-ms=1500",
+                "operator",
+            )
+            .expect("write user should be allowed to reset USB power");
+        assert_eq!(
+            usb.rows[0].get("duration-ms").map(String::as_str),
+            Some("1500")
+        );
+    }
+
+    #[test]
+    fn system_routerboard_validation() {
+        let mut engine = Engine::new(MockBackend::new());
+
+        // poe-out requires a valid boolean enabled= argument
+        assert!(
+            engine
+                .execute("/system routerboard poe-out", "admin")
+                .is_err()
+        );
+        assert!(
+            engine
+                .execute("/system routerboard poe-out enabled=maybe", "admin")
+                .is_err()
+        );
+
+        // usb-power-reset defaults to 2000ms and strictly bounds 100..=10000 ms
+        let def = engine
+            .execute("/system routerboard usb-power-reset", "admin")
+            .expect("default duration-ms=2000 should succeed");
+        assert_eq!(
+            def.rows[0].get("duration-ms").map(String::as_str),
+            Some("2000")
+        );
+        assert!(
+            engine
+                .execute(
+                    "/system routerboard usb-power-reset duration-ms=100",
+                    "admin"
+                )
+                .is_ok()
+        );
+        assert!(
+            engine
+                .execute(
+                    "/system routerboard usb-power-reset duration-ms=10000",
+                    "admin"
+                )
+                .is_ok()
+        );
+        for bad in ["0", "50", "99", "10001", "999999", "abc"] {
+            let cmd = format!("/system routerboard usb-power-reset duration-ms={bad}");
+            assert!(
+                engine.execute(&cmd, "admin").is_err(),
+                "expected error for invalid duration-ms={bad}"
+            );
+        }
     }
 }

@@ -1,0 +1,244 @@
+#!/bin/sh
+# OpenROS-Karatan Safe 16 MB SPI NOR Flash Installer for MikroTik RouterBOARD mAP 2nD (RBmAP2nD)
+#
+# Safety invariants:
+#   - Verifies architecture is MIPSBE (`mips`) before any flash write.
+#   - Writes ONLY to the `/proc/mtd` "firmware" partition; NEVER touches `mtd0`,
+#     `routerboot`, `hard_config` (MAC + ath9k ART calibration), or `soft_config`.
+#   - Enforces `image_size <= firmware_size - 1 MiB` (<= 15,232 KiB on 16 MB SPI)
+#     so writable JFFS2 `rootfs_data` overlay always has >= 1 MiB headroom.
+#   - Verifies SHA-256 checksum, ELF kernel magic (\x7fELF), and SquashFS magic (`hsqs`)
+#     BEFORE erasing SPI NOR flash.
+#
+# Usage:
+#   /sbin/openros-rbmap2nd-install <sysupgrade.bin> [--sha256 <hex> | --sha256-file <file>] \
+#       [--backup-routerboot <path>] [--dry-run] [--yes]
+set -eu
+
+MIN_JFFS2_RESERVE=1048576
+IMAGE=""
+EXPECTED_SHA=""
+SHA_FILE=""
+BACKUP_PATH=""
+DRY_RUN=0
+ASSUME_YES=0
+
+usage() {
+    cat >&2 <<'EOF'
+Usage:
+  openros-rbmap2nd-install <sysupgrade.bin> [options]
+
+Options:
+  --sha256 <hex>              Verify image SHA-256 against exact hex digest
+  --sha256-file <path>        Verify image SHA-256 against SHA256SUMS file
+  --backup-routerboot <path>  Dump read-only routerboot + hard_config backup first
+  --dry-run                   Run all safety/size/checksum checks without flashing
+  --yes                       Skip interactive confirmation prompt
+  -h, --help                  Show this help
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --sha256)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            EXPECTED_SHA="$2"
+            shift 2
+            ;;
+        --sha256-file)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            SHA_FILE="$2"
+            shift 2
+            ;;
+        --backup-routerboot)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            BACKUP_PATH="$2"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --yes)
+            ASSUME_YES=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "ERROR: unknown option '$1'" >&2
+            usage
+            exit 2
+            ;;
+        *)
+            if [ -z "$IMAGE" ]; then
+                IMAGE="$1"
+            else
+                echo "ERROR: unexpected extra argument '$1'" >&2
+                usage
+                exit 2
+            fi
+            shift
+            ;;
+    esac
+done
+
+if [ -z "$IMAGE" ]; then
+    usage
+    exit 2
+fi
+
+if [ ! -f "$IMAGE" ] || [ -L "$IMAGE" ]; then
+    echo "ERROR: image '$IMAGE' does not exist or is a symlink" >&2
+    exit 1
+fi
+
+ARCH="$(uname -m 2>/dev/null || echo unknown)"
+if [ "$ARCH" != "mips" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "WARN: host architecture is '$ARCH' (expected 'mips' for RBmAP2nD); continuing because --dry-run is set"
+    else
+        echo "ERROR: refusing to flash RBmAP2nD SPI NOR on non-MIPS architecture '$ARCH'" >&2
+        exit 1
+    fi
+fi
+
+# 1. Verify ELF header (\x7fELF) at offset 0 and embedded SquashFS magic ("hsqs")
+ELF_MAGIC="$(dd if="$IMAGE" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+if [ "$ELF_MAGIC" != "7f454c46" ]; then
+    echo "ERROR: '$IMAGE' is missing ELF kernel magic (\\x7fELF, got 0x${ELF_MAGIC:-empty})" >&2
+    exit 1
+fi
+if ! grep -a -q "hsqs" "$IMAGE" 2>/dev/null; then
+    echo "ERROR: '$IMAGE' does not contain an embedded SquashFS ('hsqs') rootfs" >&2
+    exit 1
+fi
+
+# 2. Verify SHA-256 checksum
+ACTUAL_SHA="$(sha256sum "$IMAGE" | awk '{print $1}')"
+if [ -n "$EXPECTED_SHA" ]; then
+    if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+        echo "ERROR: SHA-256 mismatch! expected=$EXPECTED_SHA actual=$ACTUAL_SHA" >&2
+        exit 1
+    fi
+    echo "OK: SHA-256 verified ($ACTUAL_SHA)"
+elif [ -n "$SHA_FILE" ] || [ -f "$(dirname "$IMAGE")/SHA256SUMS.rbmap2nd" ] || [ -f "$(dirname "$IMAGE")/SHA256SUMS" ]; then
+    if [ -z "$SHA_FILE" ]; then
+        if [ -f "$(dirname "$IMAGE")/SHA256SUMS.rbmap2nd" ]; then
+            SHA_FILE="$(dirname "$IMAGE")/SHA256SUMS.rbmap2nd"
+        else
+            SHA_FILE="$(dirname "$IMAGE")/SHA256SUMS"
+        fi
+    fi
+    IMG_BASE="$(basename "$IMAGE")"
+    WANT="$(awk -v f="$IMG_BASE" '$2 == f {print $1; exit}' "$SHA_FILE")"
+    if [ -z "$WANT" ]; then
+        echo "ERROR: '$IMG_BASE' not found in checksum file '$SHA_FILE'" >&2
+        exit 1
+    fi
+    if [ "$ACTUAL_SHA" != "$WANT" ]; then
+        echo "ERROR: SHA-256 mismatch against $SHA_FILE! expected=$WANT actual=$ACTUAL_SHA" >&2
+        exit 1
+    fi
+    echo "OK: SHA-256 verified against $SHA_FILE ($ACTUAL_SHA)"
+else
+    echo "INFO: Image SHA-256 = $ACTUAL_SHA (pass --sha256 <hex> for strict checksum verification)"
+fi
+
+# 3. Inspect /proc/mtd and locate the "firmware" partition (NEVER mtd0/routerboot/hard_config/soft_config)
+FW_MTD=""
+FW_SIZE_HEX=""
+if [ -r /proc/mtd ]; then
+    FW_LINE="$(awk '$0 ~ /"firmware"$/ {print $1, $2; exit}' /proc/mtd)"
+    if [ -n "$FW_LINE" ]; then
+        FW_MTD="$(echo "$FW_LINE" | awk '{sub(/:$/, "", $1); print $1}')"
+        FW_SIZE_HEX="$(echo "$FW_LINE" | awk '{print $2}')"
+    fi
+fi
+
+if [ -z "$FW_MTD" ] || [ -z "$FW_SIZE_HEX" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+        FW_MTD="mtd4"
+        FW_SIZE_BYTES=16646144 # 16256 KiB RBmAP2nD reference ceiling
+        echo "WARN: /proc/mtd 'firmware' partition not present on host; using RBmAP2nD 16256 KiB budget for --dry-run"
+    else
+        echo "ERROR: /proc/mtd does not expose a 'firmware' partition (refusing to touch raw flash)" >&2
+        exit 1
+    fi
+else
+    FW_SIZE_BYTES="$(printf '%d' "0x$FW_SIZE_HEX")"
+fi
+
+# Hard safety guard: never write to mtd0 (RouterBOOT bootloader)
+case "$FW_MTD" in
+    mtd0)
+        echo "ERROR: refusing to write to mtd0 (RouterBOOT bootloader)" >&2
+        exit 1
+        ;;
+esac
+
+IMG_BYTES="$(wc -c < "$IMAGE" | tr -d ' ')"
+MAX_SAFE_BYTES=$((FW_SIZE_BYTES - MIN_JFFS2_RESERVE))
+if [ "$IMG_BYTES" -le 0 ] || [ "$IMG_BYTES" -gt "$MAX_SAFE_BYTES" ]; then
+    echo "ERROR: image size (${IMG_BYTES} B / $((IMG_BYTES / 1024)) KiB) exceeds safe SPI budget (${MAX_SAFE_BYTES} B / $((MAX_SAFE_BYTES / 1024)) KiB, reserving 1 MiB JFFS2)" >&2
+    exit 1
+fi
+REMAINING_KIB=$(( (FW_SIZE_BYTES - IMG_BYTES) / 1024 ))
+echo "OK: 16 MB SPI budget passed: image=$((IMG_BYTES / 1024)) KiB, firmware=$((FW_SIZE_BYTES / 1024)) KiB, JFFS2 overlay headroom=${REMAINING_KIB} KiB"
+
+# 4. Optional read-only RouterBOOT + hard_config backup
+if [ -n "$BACKUP_PATH" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[dry-run] Would back up RouterBOOT (/dev/mtd0 + hard_config) to $BACKUP_PATH"
+    else
+        mkdir -p "$(dirname "$BACKUP_PATH")"
+        if [ -r /dev/mtd0 ]; then
+            dd if=/dev/mtd0 of="${BACKUP_PATH}.mtd0-routerboot.bin" bs=4096 2>/dev/null
+            echo "OK: Saved RouterBOOT backup to ${BACKUP_PATH}.mtd0-routerboot.bin"
+        fi
+        for hc_name in hard_config soft_config; do
+            HC_DEV="$(awk -v pat="\"${hc_name}\"$" '$0 ~ pat {sub(/:$/, "", $1); print $1; exit}' /proc/mtd 2>/dev/null || true)"
+            if [ -n "$HC_DEV" ] && [ -r "/dev/$HC_DEV" ]; then
+                dd if="/dev/$HC_DEV" of="${BACKUP_PATH}.${hc_name}.bin" bs=4096 2>/dev/null
+                echo "OK: Saved ${hc_name} backup to ${BACKUP_PATH}.${hc_name}.bin"
+            fi
+        done
+    fi
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] All RBmAP2nD SPI NOR flash checks passed. Target: /dev/${FW_MTD} ('firmware'). No flash written."
+    exit 0
+fi
+
+if [ "$ASSUME_YES" != "1" ]; then
+    echo ""
+    echo "Ready to flash OpenROS-Karatan to MikroTik RBmAP2nD:"
+    echo "  Image            : $IMAGE ($((IMG_BYTES / 1024)) KiB)"
+    echo "  Target MTD       : /dev/$FW_MTD (\"firmware\", $((FW_SIZE_BYTES / 1024)) KiB)"
+    echo "  JFFS2 Headroom   : ${REMAINING_KIB} KiB"
+    echo "  Protected        : routerboot (mtd0), hard_config, soft_config (UNTOUCHED)"
+    printf "Type 'FLASH' to proceed: "
+    read -r confirm || confirm=""
+    if [ "$confirm" != "FLASH" ]; then
+        echo "Aborted by user."
+        exit 1
+    fi
+fi
+
+sync
+if command -v mtd >/dev/null 2>&1; then
+    echo "Flashing /dev/$FW_MTD via 'mtd -r write' (device will reboot automatically)..."
+    exec mtd -r write "$IMAGE" firmware
+elif command -v flashcp >/dev/null 2>&1; then
+    echo "Flashing /dev/$FW_MTD via 'flashcp -v'..."
+    flashcp -v "$IMAGE" "/dev/$FW_MTD"
+    sync
+    echo "Flash complete! Rebooting into OpenROS-Karatan..."
+    reboot
+else
+    echo "ERROR: neither 'mtd' nor 'flashcp' found in rootfs" >&2
+    exit 1
+fi

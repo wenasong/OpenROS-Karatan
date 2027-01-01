@@ -53,3 +53,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.release-embedded]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

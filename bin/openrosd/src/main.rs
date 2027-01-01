@@ -11,6 +11,25 @@ use openros_engine::Engine;
 use openros_store::ConfigStore;
 use openros_sys::SystemBackend;
 
+/// Build a Tokio runtime tuned for either standard hosts or low-memory 1-core embedded targets
+/// (`mips` / `OPENROS_LOW_MEM=1` such as 64 MB MikroTik RBmAP2nD: 1 worker thread, 512 KiB stack).
+fn build_tokio_runtime() -> tokio::runtime::Runtime {
+    let low_mem = cfg!(target_arch = "mips")
+        || env::var("OPENROS_LOW_MEM")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if low_mem {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_stack_size(512 * 1024)
+            .enable_all()
+            .build()
+            .expect("compact tokio runtime")
+    } else {
+        tokio::runtime::Runtime::new().expect("tokio runtime")
+    }
+}
+
 fn make_engine(config_path: Option<String>) -> Result<Engine<Box<dyn SystemBackend>>, String> {
     let backend: Box<dyn SystemBackend> = select_backend()?;
     if let Some(path) = config_path {
@@ -356,7 +375,7 @@ fn main() -> ExitCode {
                 eprintln!("security error: {e}");
                 return ExitCode::FAILURE;
             }
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let rt = build_tokio_runtime();
             if let Err(e) = rt.block_on(openros_proto_rosapi::serve_async(
                 &listen, engine, auth, tls,
             )) {
@@ -432,7 +451,7 @@ fn main() -> ExitCode {
                 eprintln!("security error: {e}");
                 return ExitCode::FAILURE;
             }
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let rt = build_tokio_runtime();
             if let Err(e) = rt.block_on(openros_proto_rest::serve_async(
                 &listen_addr,
                 engine,
@@ -484,7 +503,7 @@ fn main() -> ExitCode {
             let auth = Arc::new(Mutex::new(openros_auth::AuthStore::with_admin_password(
                 &password,
             )));
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let rt = build_tokio_runtime();
             if let Err(e) = rt.block_on(openros_proto_winbox::serve_async_with_password(
                 &listen_addr,
                 engine,
@@ -535,7 +554,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let rt = build_tokio_runtime();
             eprintln!("openros-dns-proxy listening on {bind_addr}");
             if let Err(e) = rt.block_on(openros_daemons::dns_proxy::serve_udp(
                 bind_addr,
@@ -591,7 +610,7 @@ fn main() -> ExitCode {
                 interface_name: iface,
                 ipv4: None,
             };
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            let rt = build_tokio_runtime();
             eprintln!("openros-mndp advertising from {bind_addr}");
             if let Err(e) = rt.block_on(openros_daemons::mndp::run_advertiser(
                 bind_addr,

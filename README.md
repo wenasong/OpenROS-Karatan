@@ -12,6 +12,7 @@
 
 > **Quick Links**
 > - **OpenROS-Karatan Releases (`-WO-[KERNEL]` ISO / USB IMG / `.orospkg`)**: https://github.com/wenasong/OpenROS-Karatan/releases/latest
+> - **MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`, MIPSBE 16 MB SPI) Guide**: [docs/MIKROTIK_RBMAP2ND.md](docs/MIKROTIK_RBMAP2ND.md)
 > - **Lenovo ThinkCentre M90n-1 Nano IoT Guide**: [docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md)
 > - **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
 > - **User Guide (Markdown)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
@@ -21,15 +22,15 @@
 
 ## Goals
 
-- **Low Footprint**: Single multi-call static Rust binary (`openrosd`) + zero-dependency FTLC native helpers + minimal Linux `next-20261229` rootfs (targeting < 128 MB RAM, instant CLI/daemon startup).
-- **RouterOS-Compatible UX**: Hierarchical command menus (`/ip address`, `/interface`, `/interface lte`, `/interface bridge`, `/interface vlan`, `/ip route`, `/ip firewall`, `/routing bgp`, `/mpls ldp`, `/system i2c`, `/system identity`, etc.), prefix abbreviation (`/ip add pr`), `[find ...]` queries, Safe Mode with transactional rollback, undo/redo history, WinBox 4 (`8291`), WebFig + HTTPS REST API, and RouterOS binary sentence API (`8728`/`8729`).
-- **Modern Linux `next-20261229` Data Plane & Bare-Metal Hardware**: Native Netlink (`rtnetlink`), `nftables`, WireGuard, **Hybrid Routing (BIRD 3 + FRR MPLS/LDP/OSPF)**, strongSwan IPsec, deterministic `ether1`/`ether2` port naming, **eBPF/XDP** FastTrack, pure-Rust I2C/SMBus M.2 power control, and built-in 4G/5G WWAN drivers.
+- **Low Footprint**: Single multi-call static Rust binary (`openrosd`) + zero-dependency FTLC native helpers + minimal Linux `next-20261229` rootfs (targeting < 128 MB RAM on x86_64 and 64 MB RAM / 16 MB SPI NOR on MIPSBE RouterBOARD).
+- **RouterOS-Compatible UX**: Hierarchical command menus (`/ip address`, `/interface`, `/interface lte`, `/interface bridge`, `/interface vlan`, `/ip route`, `/ip firewall`, `/routing bgp`, `/mpls ldp`, `/system i2c`, `/system routerboard`, `/system identity`, etc.), prefix abbreviation (`/ip add pr`), `[find ...]` queries, Safe Mode with transactional rollback, undo/redo history, WinBox 4 (`8291`), WebFig + HTTPS REST API, and RouterOS binary sentence API (`8728`/`8729`).
+- **Modern Linux `next-20261229` Data Plane & Bare-Metal Hardware**: Native Netlink (`rtnetlink`), `nftables`, WireGuard, **Hybrid Routing (BIRD 3 + FRR MPLS/LDP/OSPF)**, strongSwan IPsec, deterministic `ether1`/`ether2` port naming, **eBPF/XDP** FastTrack, pure-Rust I2C/SMBus M.2 power control, built-in 4G/5G WWAN drivers, and MIPSBE MikroTik RouterBOARD support.
 
 ---
 
 ## Fork Changes vs Upstream (`dionipe/OpenROS-Rust` `v0.8.11`)
 
-Core FTLC, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN, Lenovo M90n-1 IoT, and rootless SBOM cache features were **merged upstream into `dionipe/OpenROS-Rust` `v0.8.11`** (`5d4b815`, [PR #28](https://github.com/dionipe/OpenROS-Rust/pull/28) by `@wenasong`). **OpenROS-Karatan** builds on upstream **`v0.8.11`** with **`linux-next` (`next-20261229`)** as default kernel, `-WO-[KERNEL]` release builds, CI FTLC verification, and dedicated fork documentation while keeping `[workspace.lints.rust] unsafe_code = "forbid"` intact across all 18 Rust workspace crates:
+Core FTLC, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN, Lenovo M90n-1 IoT, and rootless SBOM cache features were **merged upstream into `dionipe/OpenROS-Rust` `v0.8.11`** (`5d4b815`, [PR #28](https://github.com/dionipe/OpenROS-Rust/pull/28) by `@wenasong`). **OpenROS-Karatan** builds on upstream **`v0.8.11`** with **`linux-next` (`next-20261229`)** as default kernel, `-WO-[KERNEL]` release builds, CI FTLC verification, **MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`) MIPSBE 16 MB SPI NOR** support, and dedicated fork documentation while keeping `[workspace.lints.rust] unsafe_code = "forbid"` intact across all 18 Rust workspace crates:
 
 ### A. FTLC `0.5.10` Default Native Helpers & Benchmarks (`1b083ca`, merged upstream in PR #28)
 
@@ -106,6 +107,13 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 | **Lenovo M90n-1 IoT** | `openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64-usb.img` | 128 MiB | `80d68d34d9c263528bd60ee28bfd3fa581dbb28329d1ecfff3972157e8d61838` |
 | **Lenovo M90n-1 IoT** | `openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64-usb.img.xz` | 39 MiB | `84572e594d6112474a0b31ed8357e3dcfad11e89e0f9f380ac8652b669af3b74` |
 | **Lenovo M90n-1 IoT** | `openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64.orospkg` | 42 MiB | `429e297611e8483136065748d3402fe8e20b2579c836c806a7c7b2b7ab36c07f` |
+
+### F. MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`) MIPSBE 16 MB SPI NOR Support
+
+- **Compact Embedded Build (`[profile.release-embedded]` + `--no-default-features`)**: Drops `rustls`/`ring` cleanly on 32-bit soft-float MIPSBE (`mips-unknown-linux-musl`) while keeping default x86_64 `tls` builds unchanged; adds a 1-worker Tokio runtime (`OPENROS_LOW_MEM=1`) and a 64 MB RAM conntrack tier (`<= 96 MiB` → `4,096` entries / `1,024` buckets).
+- **Pure-Rust RouterBOARD & MTD Module (`crates/openros-sys/src/routerboard.rs`)**: Exposes `/system routerboard print|poe-out|usb-power-reset` (read-only `print`, `Policy::Write` + HTTP `GET` `405` guard on `poe-out` & bounded `100..=10000` ms `usb-power-reset`).
+- **MIPSBE Cross-Builder & Safe Flash Installer (`image/build-rbmap2nd.sh`, `image/rbmap2nd/*`)**: Authentic QCA9533/QCA9531 16 MB SPI DTS (`74HC595` CS1, `ath9k`, `switch-phy-swap`, `gpio 14` PoE-Out, `gpio_ext 5` USB power), BOOTP/TFTP helper (`image/rbmap2nd/netboot-server.sh`), and `/sbin/openros-rbmap2nd-install` enforcing `<= 15,232 KiB` (`>= 1 MiB` JFFS2 reserve) while never touching `routerboot`/`hard_config`/`soft_config`.
+- See **[docs/MIKROTIK_RBMAP2ND.md](docs/MIKROTIK_RBMAP2ND.md)** for full hardware matrix, cross-build prerequisites, BOOTP/TFTP netboot steps, and MikroTik Netinstall recovery.
 
 ---
 
@@ -297,10 +305,10 @@ OpenROS-Karatan/
 ├── Cargo.toml                    # Cargo workspace (v0.8.11, unsafe_code = "forbid")
 ├── crates/
 │   ├── openros-model/            # Typed RouterOS values, menu registry (incl. system/i2c, interface/lte), 7.24.8 schema loader
-│   ├── openros-sys/              # OS backend trait & native Linux next-20261229 Netlink/sysfs/i2cdev/WWAN backend
-│   │   └── src/{i2c.rs,wwan.rs}  # Pure-Rust I2C/SMBus + M.2 GPIO power control & 4G/5G WWAN discovery/FCC unlock
+│   ├── openros-sys/              # OS backend trait & native Linux next-20261229 Netlink/sysfs/i2cdev/WWAN/RouterBOARD backend
+│   │   └── src/{i2c.rs,wwan.rs,routerboard.rs}  # Pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN & RouterBOARD SPI/GPIO helpers
 │   ├── openros-store/            # Atomic JSON config persistence (/rw/etc/openros) & undo/redo
-│   ├── openros-firewall/         # RouterOS firewall to nftables translator & atomic applier
+│   ├── openros-firewall/         # RouterOS firewall to nftables translator & atomic applier (incl. 64 MB embedded conntrack tier)
 │   ├── openros-daemons/          # Async Rust daemons (SNMP, DHCPv4, DNS, EoIP, RSTP/MSTP, MNDP, RoMON, Torch, scheduler)
 │   ├── openros-auth/             # RBAC /user management, password hashing & certificates
 │   ├── openros-routing/          # Hybrid routing orchestration (BIRD 3 BGP/Filters/RPKI + FRR MPLS/LDP/OSPF)
@@ -309,9 +317,9 @@ OpenROS-Karatan/
 │   ├── openros-ebpf/             # eBPF/XDP FastTrack & live flow telemetry
 │   ├── openros-script/           # RouterOS scripting lexer/parser/VM & /import engine
 │   ├── openros-backup/           # AEAD encrypted binary backup save/verify/load
-│   ├── openros-engine/           # Command engine (/system i2c, /interface lte, package updater, Safe Mode, export)
-│   ├── openros-proto-rosapi/     # RouterOS binary sentence API async TCP/TLS server (8728/8729)
-│   ├── openros-proto-rest/       # HTTPS REST API & WebFig server
+│   ├── openros-engine/           # Command engine (/system i2c, /system routerboard, /interface lte, package updater, Safe Mode)
+│   ├── openros-proto-rosapi/     # RouterOS binary sentence API async TCP/TLS server (8728/8729, optional `tls` feature)
+│   ├── openros-proto-rest/       # HTTPS REST API & WebFig server (optional `tls` feature)
 │   ├── openros-proto-winbox/     # WinBox 4 protocol server (EC-SRP5 + M2 TLV, port 8291)
 │   └── openros-cli/              # Interactive RouterOS-style console (Tab, F1/?, Ctrl+X Safe Mode)
 ├── bin/
@@ -326,6 +334,7 @@ OpenROS-Karatan/
 ├── docs/
 │   ├── FTLC.md                   # FTLC native helper architecture, CI & verified benchmark tables
 │   ├── LENOVO_M90N_IOT.md        # Lenovo ThinkCentre M90n-1 Nano IoT hardware matrix, BIOS, WWAN & NVMe install guide
+│   ├── MIKROTIK_RBMAP2ND.md      # MikroTik RouterBOARD mAP 2nD (MIPSBE 16 MB SPI / 64 MB RAM) cross-build & flash guide
 │   ├── USER_GUIDE.md             # Panduan pengguna lengkap (Bahasa Indonesia)
 │   └── PLAN.md                   # Upstream development plan (Fase 0 – Fase 6)
 └── image/
@@ -336,6 +345,8 @@ OpenROS-Karatan/
     ├── build.sh                  # Generic hybrid BIOS/UEFI ISO + base .orospkg builder (0.8.11-WO-next-20261229)
     ├── build-m90n-iot.sh         # Dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + USB .img builder
     ├── m90n-iot/                 # M90n-1 IoT monolithic kernel config, GRUB/ISOLINUX, initramfs & NVMe installer
+    ├── build-rbmap2nd.sh         # MikroTik RBmAP2nD MIPSBE 16 MB SPI NOR initramfs ELF + sysupgrade.bin cross-builder
+    ├── rbmap2nd/                 # RBmAP2nD QCA9533 DTS, kernel config, initramfs, BOOTP/TFTP helper & SPI flash installer
     ├── build-extra-pkg.sh        # Reusable single extra package (.orospkg) builder
     └── build-all-extra-pkgs.sh   # Official 8-package extra suite + combined bundle builder
 ```
@@ -393,6 +404,10 @@ sudo bash image/build.sh
 # (See docs/LENOVO_M90N_IOT.md for hardware matrix, BIOS settings, checksums & NVMe install steps)
 bash image/build-m90n-iot.sh
 
+# Cross-build MikroTik RouterBOARD mAP 2nD (RBmAP2nD) MIPSBE 16 MB SPI initramfs ELF + sysupgrade.bin
+# (Requires Rust nightly + rust-src + mips-linux-musl-gcc; see docs/MIKROTIK_RBMAP2ND.md)
+bash image/build-rbmap2nd.sh
+
 # Override default linux-next kernel with a numeric cdn.kernel.org release (optional)
 KERNEL_VERSION=7.3.1 sudo -E bash image/build.sh
 
@@ -404,7 +419,7 @@ sudo bash image/build-all-extra-pkgs.sh
 sudo bash image/build-all-extra-pkgs.sh extra-tools iot user-manager
 ```
 
-Outputs are written to `build/` with verified checksums in `build/SHA256SUMS` and `build/SHA256SUMS.m90n-iot` (where `<release>` defaults to `0.8.11-WO-next-20261229`):
+Outputs are written to `build/` with verified checksums in `build/SHA256SUMS`, `build/SHA256SUMS.m90n-iot`, and `build/SHA256SUMS.rbmap2nd` (where `<release>` defaults to `0.8.11-WO-next-20261229`):
 - `build/openros-rust-<release>-x86_64.iso` — Bootable generic hybrid BIOS/UEFI ISO
 - `build/openros-rust-<release>-x86_64.orospkg` — Generic base system in-place upgrade archive
 - `build/openros-karatan-m90n-iot-<release>-x86_64.iso` — Lenovo ThinkCentre M90n-1 Nano IoT hybrid BIOS/UEFI ISO

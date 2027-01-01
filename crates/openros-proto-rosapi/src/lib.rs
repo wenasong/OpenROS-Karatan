@@ -14,12 +14,21 @@ use std::sync::{Arc, Mutex};
 use openros_auth::{AuthStore, Policy};
 use openros_engine::Engine;
 use openros_sys::SystemBackend;
+#[cfg(feature = "tls")]
 pub use rustls::ServerConfig;
+#[cfg(feature = "tls")]
 use rustls::pki_types::pem::PemObject;
+#[cfg(feature = "tls")]
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+#[cfg(feature = "tls")]
 use tokio_rustls::TlsAcceptor;
+
+/// Placeholder TLS config type when compiled without the `tls` feature (e.g. MIPSBE embedded builds).
+#[cfg(not(feature = "tls"))]
+#[derive(Debug)]
+pub struct ServerConfig;
 
 const MAX_WORD_LEN: usize = 65_535;
 const MAX_WORDS: usize = 128;
@@ -208,6 +217,7 @@ async fn read_sentence_async<R: AsyncRead + Unpin>(
 /// what `CertificateDer`/`PrivateKeyDer` themselves come from, and `rustls`
 /// already depends on it -- so this removes a dependency rather than adding
 /// one.
+#[cfg(feature = "tls")]
 #[allow(deprecated)]
 pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerConfig>, String> {
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
@@ -238,6 +248,12 @@ pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerCo
     Ok(Arc::new(cfg))
 }
 
+/// Stub TLS config loader when built without the `tls` feature (e.g. MIPSBE embedded builds).
+#[cfg(not(feature = "tls"))]
+pub fn load_tls_config(_cert_path: &Path, _key_path: &Path) -> Result<Arc<ServerConfig>, String> {
+    Err("TLS (www-ssl/api-ssl) disabled in embedded/no-tls build".into())
+}
+
 /// Run an async `tokio` RouterOS Binary API server (plain TCP 8728, or TLS 8729 if `tls` is Some).
 pub async fn serve_async<B: SystemBackend + 'static>(
     addr: &str,
@@ -245,13 +261,27 @@ pub async fn serve_async<B: SystemBackend + 'static>(
     auth: Arc<Mutex<AuthStore>>,
     tls: Option<Arc<ServerConfig>>,
 ) -> io::Result<()> {
+    #[cfg(not(feature = "tls"))]
+    if tls.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TLS (www-ssl/api-ssl) disabled in embedded/no-tls build",
+        ));
+    }
+
     let listener = TcpListener::bind(addr).await?;
+    #[cfg(feature = "tls")]
     let acceptor = tls.map(TlsAcceptor::from);
+    #[cfg(feature = "tls")]
+    let is_tls = acceptor.is_some();
+    #[cfg(not(feature = "tls"))]
+    let is_tls = false;
+
     eprintln!(
         "openros-rosapi ({}) listening on {addr}",
-        if acceptor.is_some() { "TLS" } else { "TCP" }
+        if is_tls { "TLS" } else { "TCP" }
     );
-    let svc_name = if acceptor.is_some() { "api-ssl" } else { "api" };
+    let svc_name = if is_tls { "api-ssl" } else { "api" };
     loop {
         let (stream, peer) = listener.accept().await?;
         let allowed = {
@@ -265,17 +295,19 @@ pub async fn serve_async<B: SystemBackend + 'static>(
         }
         let engine = Arc::clone(&engine);
         let auth = Arc::clone(&auth);
+        #[cfg(feature = "tls")]
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
+            #[cfg(feature = "tls")]
             if let Some(acc) = acceptor {
                 if let Ok(tls_stream) = acc.accept(stream).await {
                     let (mut r, mut w) = tokio::io::split(tls_stream);
                     let _ = handle_session_async(&mut r, &mut w, engine, auth).await;
                 }
-            } else {
-                let (mut r, mut w) = tokio::io::split(stream);
-                let _ = handle_session_async(&mut r, &mut w, engine, auth).await;
+                return;
             }
+            let (mut r, mut w) = tokio::io::split(stream);
+            let _ = handle_session_async(&mut r, &mut w, engine, auth).await;
         });
     }
 }
@@ -654,6 +686,7 @@ mod tests {
     // "/CN=openros-rust-test"`. Test fixture only: never used for anything
     // that accepts real connections, and the private key below is not a
     // secret -- it is published in this file's own git history.
+    #[cfg(feature = "tls")]
     const TEST_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----\n\
 MIIBjDCCATOgAwIBAgIUFS7Hq6JJ44zCGpeKEtvlJ8oRh4UwCgYIKoZIzj0EAwIw\n\
 HDEaMBgGA1UEAwwRb3BlbnJvcy1ydXN0LXRlc3QwHhcNMjYxMjMxMTYxNTE4WhcN\n\
@@ -665,6 +698,7 @@ DgQWBBQvw8O3lC3VLtjR9Mubm/KFLjtoMzAfBgNVHSMEGDAWgBQvw8O3lC3VLtjR\n\
 F8Mk3b6ZBZFBGOMyICDc1+lBrw3YtLQ4zA1lOpe7AiBjJDcPQJbqwh/qedAbqIP9\n\
 EY1BpgZDPLl3Y5HRVrBcAw==\n\
 -----END CERTIFICATE-----\n";
+    #[cfg(feature = "tls")]
     const TEST_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgDniqx71EP6MRgiMK\n\
 9Kv+xvwtGviV23XTBoASiV8yg2KhRANCAAQVKcrXjST5U7g3Nl3HE+xxmjE90uvK\n\
@@ -674,6 +708,7 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
     /// Unique scratch dir per test process, matching this workspace's own
     /// temp-file test convention (see e.g. `packages.rs`'s
     /// `openros-pkg-unit-<pid>`).
+    #[cfg(feature = "tls")]
     fn test_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "openros-rosapi-tls-test-{name}-{}",
@@ -683,6 +718,7 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         dir
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_accepts_a_real_cert_and_key() {
         let dir = test_dir("ok");
@@ -695,6 +731,7 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         assert!(cfg.is_ok(), "expected Ok, got {cfg:?}");
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_accepts_a_multi_certificate_chain() {
         // The old `rustls_pemfile::certs()` iterator collected every PEM
@@ -712,6 +749,7 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         assert!(cfg.is_ok(), "expected Ok, got {cfg:?}");
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_reports_missing_cert_file() {
         let dir = test_dir("missing-cert");
@@ -726,6 +764,7 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         );
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_reports_missing_key_file() {
         let dir = test_dir("missing-key");
@@ -740,6 +779,7 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         );
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_rejects_garbage_instead_of_panicking() {
         let dir = test_dir("garbage");
@@ -756,6 +796,16 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         // `CERTIFICATE` sections (it is a valid, empty iterator) -- the
         // dedicated empty-chain check above is what actually catches this.
         assert!(err.contains("no PEM certificate found"), "got: {err}");
+    }
+
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn load_tls_config_reports_disabled_in_no_tls_build() {
+        let err = load_tls_config(Path::new("cert.pem"), Path::new("key.pem")).unwrap_err();
+        assert!(
+            err.contains("disabled in embedded/no-tls build"),
+            "got: {err}"
+        );
     }
 
     #[test]

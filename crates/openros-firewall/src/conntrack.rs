@@ -82,11 +82,14 @@ impl Default for ConntrackSettings {
 /// Compute a generous, RAM-safe `nf_conntrack_max` limit from total memory in KiB.
 ///
 /// Each conntrack entry consumes ~320 bytes of kernel slab memory, so 524,288 entries uses
-/// ~160 MiB at 100% saturation (safe on 2 GiB RAM), 256 MiB routers use 65,536, and 128 MiB
-/// routers stay at 16,384 (~5 MiB slab) to leave headroom for openrosd and routing daemons.
+/// ~160 MiB at 100% saturation (safe on 2 GiB RAM), 256 MiB routers use 65,536, 128 MiB
+/// routers use 16,384 (~5 MiB slab), and 64 MiB embedded boards (e.g. MikroTik RBmAP2nD)
+/// use 4,096 (~1.2 MiB slab, 1,024 hash buckets) to leave ample RAM for openrosd.
 pub fn recommended_conntrack_max_from_mem_kib(mem_kib: u64) -> u32 {
     let mib = mem_kib / 1024;
-    if mib <= 192 {
+    if mib <= 96 {
+        4_096
+    } else if mib <= 192 {
         16_384
     } else if mib <= 300 {
         65_536
@@ -388,7 +391,7 @@ pub fn apply_conntrack_settings(s: &ConntrackSettings) {
     // Tune hashsize (~max/4) when sysfs allows live resizing
     let hash_path = Path::new("/sys/module/nf_conntrack/parameters/hashsize");
     if hash_path.exists() {
-        let buckets = (target_max / 4).clamp(4_096, 1_048_576);
+        let buckets = (target_max / 4).clamp(1_024, 1_048_576);
         let _ = fs::write(hash_path, format!("{buckets}\n"));
     }
     write_sysctl_u32("nf_conntrack_max", target_max);
@@ -488,6 +491,8 @@ mod tests {
 
     #[test]
     fn scales_conntrack_max_by_ram_and_parses_ros_durations() {
+        assert_eq!(recommended_conntrack_max_from_mem_kib(64 * 1024), 4_096);
+        assert_eq!(recommended_conntrack_max_from_mem_kib(96 * 1024), 4_096);
         assert_eq!(recommended_conntrack_max_from_mem_kib(128 * 1024), 16_384);
         assert_eq!(recommended_conntrack_max_from_mem_kib(192 * 1024), 16_384);
         assert_eq!(recommended_conntrack_max_from_mem_kib(256 * 1024), 65_536);
