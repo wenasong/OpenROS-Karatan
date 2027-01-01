@@ -67,16 +67,21 @@ impl HttpResponse {
     }
 
     pub fn redirect(location: &str) -> Self {
+        let clean_loc: String = location
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+            .collect();
+        let safe_href = html_esc_attr(&clean_loc);
         Self {
             status: 302,
             reason: "Found",
             content_type: "text/html; charset=utf-8",
             body: format!(
-                "<html><body>Redirecting to <a href=\"{location}\">Hotspot Login</a>...</body></html>"
+                "<html><body>Redirecting to <a href=\"{safe_href}\">Hotspot Login</a>...</body></html>"
             )
             .into_bytes(),
             extra_headers: vec![
-                ("Location".into(), location.to_string()),
+                ("Location".into(), clean_loc),
                 ("Cache-Control".into(), "no-store".into()),
             ],
         }
@@ -108,20 +113,48 @@ impl HttpResponse {
 
     pub fn to_wire_bytes(&self) -> Vec<u8> {
         let mut head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: same-origin\r\nConnection: close\r\n",
             self.status,
             self.reason,
             self.content_type,
             self.body.len()
         );
         for (k, v) in &self.extra_headers {
-            head.push_str(&format!("{k}: {v}\r\n"));
+            let ck: String = k
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                .collect();
+            let cv: String = v
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                .collect();
+            head.push_str(&format!("{ck}: {cv}\r\n"));
         }
         head.push_str("\r\n");
         let mut out = head.into_bytes();
         out.extend_from_slice(&self.body);
         out
     }
+}
+
+fn html_esc_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn percent_encode_query_val(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Parse a raw HTTP/1.1 request buffer.
@@ -680,8 +713,14 @@ fn handle_captive_portal_http<B: SystemBackend>(
                     | "/canonical.html"
             ) {
                 "/hotspot/login".to_string()
-            } else if let Some(host) = req.headers.get("host") {
-                format!("/hotspot/login?dst=http://{host}{p}")
+            } else if let Some(host) = req.headers.get("host").filter(|h| {
+                !h.is_empty()
+                    && h.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')
+                    })
+            }) {
+                let dst_url = format!("http://{host}{p}");
+                format!("/hotspot/login?dst={}", percent_encode_query_val(&dst_url))
             } else {
                 "/hotspot/login".to_string()
             };
@@ -796,7 +835,8 @@ fn authorize_rest_request<B: SystemBackend>(
                         &json!({"error": 403, "message": "not enough permissions"}),
                     ));
                 }
-                // [V-03] Mutating /user or /user/group requires `policy` (not just `write`)
+                // [V-03] Mutating /user, /user/group, raw daemon configs, or container runtime
+                // requires `policy` (not just `write`).
                 let rest_sub = req
                     .path
                     .split('?')
@@ -807,7 +847,10 @@ fn authorize_rest_request<B: SystemBackend>(
                     && (rest_sub == "user"
                         || rest_sub.starts_with("user/")
                         || rest_sub == "generic/user"
-                        || rest_sub.starts_with("generic/user/"))
+                        || rest_sub.starts_with("generic/user/")
+                        || rest_sub == "routing/bird/custom-config"
+                        || rest_sub == "tool/proxy-lb/raw-config"
+                        || rest_sub == "container/action")
                     && !guard.has_policy(&canonical, Policy::Policy)
                 {
                     return Err(HttpResponse::json(
@@ -825,32 +868,54 @@ fn authorize_rest_request<B: SystemBackend>(
         }
     };
 
-    // Seamless WinBox EC-SRP5 unlock: if this user's stored password came from a one-way
-    // Cloud-Init crypt hash (`$6$...`), upgrade it (and any sibling account such as `admin`
-    // that shares the identical Cloud-Init hash) to the just-verified plaintext password
-    // so WinBox 4 EC-SRP5 login works immediately with the exact same Cloud-Init password.
+    // Seamless WinBox EC-SRP5 & SSH crypt unlock WITHOUT downgrading `$6$` / PBKDF2 hashes to plaintext:
+    // if a user's stored password is a one-way hash and `winbox-verifier` or `ssh-hash` is missing,
+    // compute and persist only the irreversible verifiers/hashes. The stored `password` hash is
+    // NEVER overwritten with plaintext.
     if !pass.is_empty() {
         let mut eng = engine.lock().expect("engine mutex poisoned");
         let rows = eng.backend().list_generic("user");
         let matched_hash = rows
             .iter()
             .find(|r| r.get("name").map(String::as_str) == Some(actor.as_str()))
+            .filter(|r| {
+                let needs_winbox = !r.contains_key("winbox-verifier");
+                let needs_ssh = !r.contains_key("ssh-hash")
+                    && r.get("password")
+                        .is_some_and(|pw| !openros_auth::is_crypt_hash(pw));
+                needs_winbox || needs_ssh
+            })
             .and_then(|r| r.get("password"))
-            .filter(|pw| openros_auth::is_crypt_hash(pw))
+            .filter(|pw| openros_auth::is_stored_password_hash(pw))
             .cloned();
-        if let Some(crypt_hash) = matched_hash {
+        if let Some(stored_hash) = matched_hash {
             let mut unlocked_users = Vec::new();
             for r in rows {
                 let is_actor = r.get("name").map(String::as_str) == Some(actor.as_str());
-                let same_hash = r.get("password").map(String::as_str) == Some(crypt_hash.as_str());
+                let same_hash = r.get("password").map(String::as_str) == Some(stored_hash.as_str());
+                let missing_verifier = !r.contains_key("winbox-verifier");
+                let missing_ssh_hash = !r.contains_key("ssh-hash")
+                    && r.get("password")
+                        .is_some_and(|pw| !openros_auth::is_crypt_hash(pw));
                 if (is_actor || same_hash)
+                    && (missing_verifier || missing_ssh_hash)
                     && let Some(uid) = r.get(".id")
+                    && let Some(uname) = r.get("name")
                 {
                     let mut patch = BTreeMap::new();
-                    patch.insert("password".into(), pass.clone());
-                    if eng.set_generic_entry("user", uid, patch).is_ok()
-                        && let Some(uname) = r.get("name")
-                    {
+                    if missing_verifier {
+                        patch.insert(
+                            "winbox-verifier".into(),
+                            openros_auth::winbox_srp::encode_winbox_verifier(uname, &pass),
+                        );
+                    }
+                    if missing_ssh_hash {
+                        patch.insert(
+                            "ssh-hash".into(),
+                            openros_auth::hash_linux_sha512_crypt(&pass),
+                        );
+                    }
+                    if eng.set_generic_entry("user", uid, patch).is_ok() {
                         unlocked_users.push(uname.clone());
                     }
                 }
@@ -859,19 +924,18 @@ fn authorize_rest_request<B: SystemBackend>(
                 eng.record_log(
                     "system,info",
                     format!(
-                        "WinBox EC-SRP5 unlocked for {} (upgraded Cloud-Init crypt hash via WebFig/REST login)",
+                        "WinBox EC-SRP5 / SSH credentials synced for {} (kept password hash intact)",
                         unlocked_users.join(", ")
                     ),
                 );
             }
         }
     }
-
     Ok(actor)
 }
 
 /// Handle a single REST / WebFig HTTP request against `engine` and `auth`.
-pub fn handle_http_request<B: SystemBackend>(
+pub fn handle_http_request<B: SystemBackend + 'static>(
     req: &HttpRequest,
     engine: &Arc<Mutex<Engine<B>>>,
     auth: &Arc<Mutex<AuthStore>>,
@@ -1176,7 +1240,7 @@ pub fn handle_http_request<B: SystemBackend>(
 
     // Generic table CRUD for WebFig extra-package panels: /rest/generic/<table_path>[/<id>]
     if let Some(rest_table) = menu_path.strip_prefix("generic/") {
-        return handle_generic_rest(&req.method, rest_table, &req.body, engine);
+        return handle_generic_rest(&req.method, rest_table, &req.body, engine, &actor);
     }
 
     // Firewall Connection Tracking live sysctl status & tuning endpoint for WebFig
@@ -1728,6 +1792,183 @@ pub fn handle_http_request<B: SystemBackend>(
         };
     }
 
+    // System -> Packages -> Check For Updates / Download / Install / Cancel (non-blocking with live progress)
+    if menu_path == "system/package/update/status" && req.method == "GET" {
+        let st = engine
+            .lock()
+            .expect("engine mutex poisoned")
+            .package_update_state();
+        let busy = openros_engine::packages::is_update_job_running();
+        let pct = openros_engine::packages::parse_status_percent(&st.status);
+        return HttpResponse::json(
+            200,
+            "OK",
+            &json!({
+                "channel": st.channel,
+                "mode": st.mode,
+                "check_certificate": st.check_certificate,
+                "ip_version": st.ip_version,
+                "installed_version": st.installed_version,
+                "latest_version": st.latest_version,
+                "status": st.status,
+                "changelog": st.changelog,
+                "state": st.state,
+                "busy": busy,
+                "progress_pct": pct,
+                "download_available": !st.download_url.is_empty(),
+            }),
+        );
+    }
+
+    if menu_path == "system/package/update/action" && req.method == "POST" {
+        let Ok(val) = serde_json::from_slice::<JsonValue>(&req.body) else {
+            return HttpResponse::json(
+                400,
+                "Bad Request",
+                &json!({"error": 400, "message": "expected JSON {\"action\":\"check|download|install|cancel\"}"}),
+            );
+        };
+        let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        let req_channel = val
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| matches!(*s, "long-term" | "stable" | "testing" | "development"));
+
+        if action == "cancel" {
+            let _ = openros_engine::packages::cancel_active_update_job();
+            let mut g = engine.lock().expect("engine mutex poisoned");
+            let mut st = g.package_update_state();
+            st.state = 0;
+            st.status = "Cancelled".into();
+            let _ = g.save_package_update_state(&st);
+            return HttpResponse::json(
+                200,
+                "OK",
+                &json!({"ok": true, "status": st.status, "state": st.state, "busy": false}),
+            );
+        }
+
+        if !matches!(action, "check" | "download" | "install") {
+            return HttpResponse::json(
+                400,
+                "Bad Request",
+                &json!({"error": 400, "message": "unsupported action (use check, download, install, or cancel)"}),
+            );
+        }
+
+        let (paths, mut st, is_mock) = {
+            let mut g = engine.lock().expect("engine mutex poisoned");
+            let mut st = g.package_update_state();
+            if let Some(ch) = req_channel {
+                st.channel = ch.to_string();
+                let _ = g.save_package_update_state(&st);
+            }
+            (g.package_paths(), st, g.backend().backend_name() == "mock")
+        };
+
+        if is_mock {
+            return HttpResponse::json(
+                200,
+                "OK",
+                &json!({"ok": true, "status": st.status, "state": st.state, "busy": false}),
+            );
+        }
+
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if openros_engine::packages::begin_update_job(Arc::clone(&cancel)) {
+            if action == "check" {
+                st.status = "finding out latest version...".into();
+            } else {
+                st.state = 2;
+                st.status = "starting download...".into();
+            }
+            {
+                let mut g = engine.lock().expect("engine mutex poisoned");
+                let _ = g.save_package_update_state(&st);
+            }
+            let eng = Arc::clone(engine);
+            let act = action.to_string();
+            let user = actor.clone();
+            let mut job_st = st.clone();
+            std::thread::spawn(move || {
+                let _guard = openros_engine::packages::UpdateJobGuard;
+                let mut last_save = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                let mut last_state = job_st.state;
+                let mut on_progress = |s: &openros_engine::packages::PackageUpdateState| {
+                    let phase_changed =
+                        s.state != last_state || !s.status.starts_with("downloading:");
+                    if phase_changed || last_save.elapsed() >= std::time::Duration::from_millis(400)
+                    {
+                        last_save = std::time::Instant::now();
+                        last_state = s.state;
+                        let mut g = eng.lock().expect("engine mutex poisoned");
+                        let _ = g.save_package_update_state(s);
+                    }
+                };
+                if act == "check" {
+                    if let Err(e) = openros_engine::packages::check_for_updates_with_progress(
+                        &mut job_st,
+                        &mut on_progress,
+                    ) {
+                        job_st.state = 0;
+                        job_st.status = if e.starts_with("ERROR:") {
+                            e
+                        } else {
+                            format!("ERROR: {e}")
+                        };
+                    }
+                    let mut g = eng.lock().expect("engine mutex poisoned");
+                    let _ = g.save_package_update_state(&job_st);
+                    g.record_log("system,info", format!("{user}: {}", job_st.status));
+                } else {
+                    let auto_install = act == "install";
+                    let res = openros_engine::packages::download_update_with_progress(
+                        &paths,
+                        &mut job_st,
+                        Some(&cancel),
+                        &mut on_progress,
+                    );
+                    let mut g = eng.lock().expect("engine mutex poisoned");
+                    let _ = g.save_package_update_state(&job_st);
+                    match res {
+                        Ok(_) if auto_install => {
+                            if let Err(e) = g.execute("/system package update install", &user) {
+                                job_st.state = 0;
+                                job_st.status = format!("ERROR: {e}");
+                                let _ = g.save_package_update_state(&job_st);
+                            }
+                        }
+                        Ok(_) => {
+                            g.record_log("system,info", format!("{user}: {}", job_st.status));
+                        }
+                        Err(e) => {
+                            if e != "Cancelled" {
+                                job_st.status = if e.starts_with("ERROR:") {
+                                    e
+                                } else {
+                                    format!("ERROR: {e}")
+                                };
+                                let _ = g.save_package_update_state(&job_st);
+                            }
+                            g.record_log("system,warning", format!("{user}: {}", job_st.status));
+                        }
+                    }
+                }
+            });
+        }
+        return HttpResponse::json(
+            200,
+            "OK",
+            &json!({
+                "ok": true,
+                "status": st.status,
+                "state": st.state,
+                "busy": true,
+            }),
+        );
+    }
+
     // System -> Security & CVE/KEV (Embedded SBOM + Live OSV.dev & CISA KEV Correlator)
     if menu_path == "system/security/sbom" && req.method == "GET" {
         let sbom = read_embedded_sbom();
@@ -2211,6 +2452,63 @@ pub fn handle_http_request<B: SystemBackend>(
 
     let (cmd, extra_args) = match req.method.as_str() {
         "GET" => {
+            let decoded_path = percent_decode(menu_path);
+            let is_mutating_segment = decoded_path.split('/').any(|seg| {
+                seg.contains('=')
+                    || matches!(
+                        seg.to_ascii_lowercase().as_str(),
+                        "add"
+                            | "set"
+                            | "unset"
+                            | "remove"
+                            | "delete"
+                            | "enable"
+                            | "disable"
+                            | "move"
+                            | "comment"
+                            | "reset"
+                            | "reset-counters"
+                            | "reset-configuration"
+                            | "reboot"
+                            | "shutdown"
+                            | "upgrade"
+                            | "install"
+                            | "uninstall"
+                            | "upload"
+                            | "import"
+                            | "restore"
+                            | "load"
+                            | "save"
+                            | "run"
+                            | "start"
+                            | "stop"
+                            | "restart"
+                            | "reload"
+                            | "kill"
+                            | "kick"
+                            | "flush"
+                            | "clear"
+                            | "make-static"
+                            | "copy"
+                            | "rename"
+                            | "renew"
+                            | "release"
+                            | "force-update"
+                            | "send"
+                            | "fcc-unlock"
+                            | "m2-power-on"
+                    )
+            });
+            if is_mutating_segment {
+                return HttpResponse::json(
+                    405,
+                    "Method Not Allowed",
+                    &json!({
+                        "error": 405,
+                        "message": "HTTP GET is read-only; use PUT/POST/PATCH/DELETE for mutations"
+                    }),
+                );
+            }
             if let Some((parent, raw_id)) = menu_path.rsplit_once('/')
                 && (raw_id.starts_with('*')
                     || raw_id.starts_with("%2A")
@@ -2422,11 +2720,46 @@ fn sync_routing_if_generic<B: SystemBackend>(engine: &Engine<B>, table: &str) {
     }
 }
 
+fn validate_generic_rest_fields(
+    table: &str,
+    fields: &BTreeMap<String, String>,
+    require_name: bool,
+) -> Result<(), String> {
+    let named_um_table = matches!(
+        table,
+        "user-manager/user"
+            | "user-manager/profile"
+            | "user-manager/limitation"
+            | "user-manager/router"
+            | "user-manager/group"
+    );
+    if named_um_table {
+        if let Some(raw_name) = fields.get("name") {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                return Err(format!("field 'name' is required for '{table}'"));
+            }
+            if trimmed
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\''))
+            {
+                return Err(format!(
+                    "field 'name' in '{table}' contains invalid HTML/control characters"
+                ));
+            }
+        } else if require_name {
+            return Err(format!("field 'name' is required for '{table}'"));
+        }
+    }
+    Ok(())
+}
+
 fn handle_generic_rest<B: SystemBackend>(
     method: &str,
     rest_table: &str,
     body: &[u8],
     engine: &Arc<Mutex<Engine<B>>>,
+    actor: &str,
 ) -> HttpResponse {
     match method {
         "GET" => {
@@ -2437,10 +2770,29 @@ fn handle_generic_rest<B: SystemBackend>(
                     guard.files_dir() == std::path::Path::new("/rw/files"),
                 )
             };
+            // Never echo credential-shaped fields back over REST on ANY table -- this project's
+            // security model treats passwords, pre-shared keys, private keys, API tokens, etc.
+            // as write-only everywhere (matching real RouterOS, which hides `/ppp secret`,
+            // WireGuard `private-key`, and similar on read too). Checked by field name alone
+            // (`openros_engine::is_secret_param_key`, the same denylist `/log` entries are
+            // already redacted against), not per-table, so a new table with a secret-shaped
+            // field is covered automatically instead of needing its own special case.
+            for r in &mut rows {
+                let secret_keys: Vec<String> = r
+                    .keys()
+                    .filter(|k| openros_engine::is_secret_param_key(k))
+                    .cloned()
+                    .collect();
+                for k in secret_keys {
+                    r.remove(&k);
+                }
+            }
             if rest_table == "user" {
-                // [A-02] Never expose stored user passwords/hashes via /rest/generic/user
+                // [A-02] `winbox-verifier` and `ssh-hash` are irreversible auth credentials and
+                // aren't secret-key-shaped by name -- keep hiding them explicitly.
                 for r in &mut rows {
-                    r.remove("password");
+                    r.remove("winbox-verifier");
+                    r.remove("ssh-hash");
                 }
             }
             if rest_table == "ip/dhcp-relay" {
@@ -2471,13 +2823,26 @@ fn handle_generic_rest<B: SystemBackend>(
             HttpResponse::json(200, "OK", &json!(rows))
         }
         "PUT" => {
-            let Ok(fields) = parse_json_map(body) else {
+            let Ok(mut fields) = parse_json_map(body) else {
                 return HttpResponse::json(
                     400,
                     "Bad Request",
                     &json!({"error": 400, "message": "expected JSON object body"}),
                 );
             };
+            if let Err(msg) = validate_generic_rest_fields(rest_table, &fields, true) {
+                return HttpResponse::json(
+                    400,
+                    "Bad Request",
+                    &json!({"error": 400, "message": msg}),
+                );
+            }
+            if matches!(
+                rest_table,
+                "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+            ) {
+                fields.insert("owner".into(), actor.to_string());
+            }
             let mut guard = engine.lock().expect("engine mutex poisoned");
             match guard.add_generic_entry(rest_table, fields) {
                 Ok(id) => {
@@ -2491,13 +2856,26 @@ fn handle_generic_rest<B: SystemBackend>(
         }
         "POST" => {
             // Singleton update on generic table
-            let Ok(fields) = parse_json_map(body) else {
+            let Ok(mut fields) = parse_json_map(body) else {
                 return HttpResponse::json(
                     400,
                     "Bad Request",
                     &json!({"error": 400, "message": "expected JSON object body"}),
                 );
             };
+            if let Err(msg) = validate_generic_rest_fields(rest_table, &fields, true) {
+                return HttpResponse::json(
+                    400,
+                    "Bad Request",
+                    &json!({"error": 400, "message": msg}),
+                );
+            }
+            if matches!(
+                rest_table,
+                "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+            ) {
+                fields.insert("owner".into(), actor.to_string());
+            }
             let mut guard = engine.lock().expect("engine mutex poisoned");
             let mut merged = guard
                 .backend()
@@ -2527,15 +2905,49 @@ fn handle_generic_rest<B: SystemBackend>(
                     &json!({"error": 400, "message": "PATCH requires item id"}),
                 );
             };
-            let Ok(fields) = parse_json_map(body) else {
+            let Ok(mut fields) = parse_json_map(body) else {
                 return HttpResponse::json(
                     400,
                     "Bad Request",
                     &json!({"error": 400, "message": "expected JSON object body"}),
                 );
             };
+            if let Err(msg) = validate_generic_rest_fields(table, &fields, false) {
+                return HttpResponse::json(
+                    400,
+                    "Bad Request",
+                    &json!({"error": 400, "message": msg}),
+                );
+            }
+            if matches!(
+                table,
+                "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+            ) {
+                fields.insert("owner".into(), actor.to_string());
+            }
             let id = percent_decode(raw_id);
             let mut guard = engine.lock().expect("engine mutex poisoned");
+            if table == "user"
+                && let Some(new_group) = fields.get("group")
+            {
+                let target_row = guard.backend().list_generic("user").into_iter().find(|r| {
+                    r.get(".id").map(String::as_str) == Some(id.as_str())
+                        || r.get("name").map(String::as_str) == Some(id.as_str())
+                });
+                if let Some(row) = target_row
+                    && row.get("name").map(String::as_str) == Some(actor)
+                    && row.get("group").map(String::as_str) != Some(new_group.as_str())
+                {
+                    return HttpResponse::json(
+                        403,
+                        "Forbidden",
+                        &json!({
+                            "error": 403,
+                            "message": "cannot change group of currently logged-in user"
+                        }),
+                    );
+                }
+            }
             match guard.set_generic_entry(table, &id, fields) {
                 Ok(()) => {
                     sync_routing_if_generic(&guard, table);
@@ -2625,7 +3037,7 @@ pub async fn handle_sstp_connection<S, B>(
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
-    B: SystemBackend,
+    B: SystemBackend + 'static,
 {
     let (enabled, default_profile, mtu) = {
         let g = engine.lock().expect("engine mutex poisoned");
@@ -2745,7 +3157,7 @@ async fn handle_conn<S, B>(
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
-    B: SystemBackend,
+    B: SystemBackend + 'static,
 {
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -2836,7 +3248,7 @@ async fn write_http_chunk<S: AsyncWriteExt + Unpin>(stream: &mut S, data: &[u8])
     stream.flush().await
 }
 
-async fn handle_streaming_exec<B: SystemBackend, S: AsyncWriteExt + Unpin>(
+async fn handle_streaming_exec<B: SystemBackend + 'static, S: AsyncWriteExt + Unpin>(
     req: &HttpRequest,
     stream: &mut S,
     engine: &Arc<Mutex<Engine<B>>>,
@@ -2882,7 +3294,81 @@ async fn handle_streaming_exec<B: SystemBackend, S: AsyncWriteExt + Unpin>(
         let g = engine.lock().expect("engine mutex poisoned");
         g.backend().backend_name() == "mock"
     };
-    if !is_mock && let Some((program, args)) = openros_cli::parse_streaming_command(&cmd, &[]) {
+    if !is_mock
+        && let Some(action) = openros_engine::packages::parse_update_stream_action(&cmd, &[])
+    {
+        let is_check = action == "check";
+        let is_install = action == "install";
+        let (paths, mut st) = {
+            let g = engine.lock().expect("engine mutex poisoned");
+            (g.package_paths(), g.package_update_state())
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let eng = Arc::clone(engine);
+        let user = actor.clone();
+        std::thread::spawn(move || {
+            let mut last_sent = String::new();
+            let mut on_progress = |s: &openros_engine::packages::PackageUpdateState| {
+                if s.status != last_sent {
+                    last_sent = s.status.clone();
+                    let _ = tx.send(format!("  status: {}\n", s.status));
+                    let mut g = eng.lock().expect("engine mutex poisoned");
+                    let _ = g.save_package_update_state(s);
+                }
+            };
+            if is_check {
+                match openros_engine::packages::check_for_updates_with_progress(
+                    &mut st,
+                    &mut on_progress,
+                ) {
+                    Ok(_) => {
+                        let _ = tx.send(format!(
+                            "  installed-version: {}\n     latest-version: {}\n",
+                            st.installed_version, st.latest_version
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(format!("error: {e}\n"));
+                    }
+                }
+            } else {
+                let res = openros_engine::packages::download_update_with_progress(
+                    &paths,
+                    &mut st,
+                    None,
+                    &mut on_progress,
+                );
+                let mut g = eng.lock().expect("engine mutex poisoned");
+                let _ = g.save_package_update_state(&st);
+                match res {
+                    Ok(p) if is_install => {
+                        let _ = tx.send(format!("staged: {}\n", p.display()));
+                        match g.execute("/system package update install", &user) {
+                            Ok(out) => {
+                                let _ = tx.send(out.text);
+                            }
+                            Err(e) => {
+                                let _ = tx.send(format!("error: {e}\n"));
+                            }
+                        }
+                    }
+                    Ok(p) => {
+                        let _ = tx.send(format!("staged: {}\n", p.display()));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(format!("error: {e}\n"));
+                    }
+                }
+            }
+        });
+        while let Some(line) = rx.recv().await {
+            if write_http_chunk(stream, line.as_bytes()).await.is_err() {
+                return Ok(());
+            }
+        }
+    } else if !is_mock
+        && let Some((program, args)) = openros_cli::parse_streaming_command(&cmd, &[])
+    {
         use std::io::Read;
         use std::process::{Command, Stdio};
 
@@ -3893,6 +4379,342 @@ mod tests {
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("www-authenticate")),
             "WebFig XHR 401 must NOT send WWW-Authenticate (causes duplicate browser Basic Auth popup)"
+        );
+    }
+
+    #[test]
+    fn xss_hardening_userman_redirect_and_headers() {
+        let mut eng = Engine::new(MockBackend::new());
+        let _ = eng.backend_mut().set_identity("Rtr<'\"&>".into());
+        let engine = Arc::new(Mutex::new(eng));
+        let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("pw123")));
+
+        // 1. /userman escapes identity and avoids raw innerHTML/onclick interpolation
+        let portal_req = HttpRequest {
+            method: "GET".into(),
+            path: "/userman".into(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        };
+        let portal_resp = handle_http_request(&portal_req, &engine, &auth);
+        assert_eq!(portal_resp.status, 200);
+        let html = String::from_utf8_lossy(&portal_resp.body);
+        assert!(html.contains("Rtr&lt;&#39;&quot;&amp;&gt;"));
+        assert!(html.contains("function esc(s)"));
+        assert!(html.contains("delUm(this.dataset.table,this.dataset.id)"));
+        assert!(html.contains("/rest/user-manager/reload"));
+        assert!(!html.contains("${r.name||''}"));
+
+        // 2. Security headers & CRLF/HTML-safe redirect response
+        let redir = HttpResponse::redirect("/hotspot/login?a=\"<b>\r\nInjected: 1");
+        let wire_bytes = redir.to_wire_bytes();
+        let wire = String::from_utf8_lossy(&wire_bytes);
+        assert!(wire.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(wire.contains("X-Frame-Options: SAMEORIGIN\r\n"));
+        assert!(!wire.contains("\r\nInjected: 1"));
+        assert!(wire.contains("&quot;&lt;b&gt;"));
+
+        // 3. User Manager PUT rejects empty or markup-laden `name`
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), basic_hdr("admin", "pw123"));
+        hdrs.insert("x-openros-request".into(), "1".into());
+        for bad_body in [
+            r#"{"name":"","password":"x"}"#,
+            r#"{"name":"<b>u</b>","password":"x"}"#,
+        ] {
+            let bad_req = HttpRequest {
+                method: "PUT".into(),
+                path: "/rest/generic/user-manager/user".into(),
+                headers: hdrs.clone(),
+                body: bad_body.as_bytes().to_vec(),
+            };
+            assert_eq!(handle_http_request(&bad_req, &engine, &auth).status, 400);
+        }
+    }
+
+    #[test]
+    fn rest_login_keeps_crypt_hash_and_stores_only_winbox_verifier() {
+        let hash = "$6$rounds=4096$testsalt$7T7zDYN/7i9k9DrQ5ozs5WYJ4KP0TH/jHwOYU4Yl5idWOMGsBCuHn/IYroZ0YrbiEpzDQ54Z8oPe/sdM0Hs7x0";
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::default()));
+        {
+            let mut g = engine.lock().unwrap();
+            let mut row = BTreeMap::new();
+            row.insert("name".into(), "bob".into());
+            row.insert("group".into(), "full".into());
+            row.insert("password".into(), hash.into());
+            row.insert("disabled".into(), "no".into());
+            g.add_generic_entry("user", row).unwrap();
+            let groups = g.backend().list_generic("user/group");
+            let users = g.backend().list_generic("user");
+            auth.lock().unwrap().sync_from_tables(&groups, &users);
+        }
+
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert(
+            "authorization".into(),
+            "Basic Ym9iOmhlbGxv".into(), // base64("bob:hello")
+        );
+        let req = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/system/identity".into(),
+            headers: hdrs,
+            body: Vec::new(),
+        };
+        let resp = handle_http_request(&req, &engine, &auth);
+        assert_eq!(resp.status, 200);
+
+        let users = engine.lock().unwrap().backend().list_generic("user");
+        let bob = users
+            .iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("bob"))
+            .unwrap();
+        assert_eq!(
+            bob.get("password").map(String::as_str),
+            Some(hash),
+            "REST login must NOT downgrade $6$ crypt hash to plaintext"
+        );
+        assert!(
+            bob.get("winbox-verifier")
+                .and_then(|v| openros_auth::winbox_srp::decode_winbox_verifier(v))
+                .is_some(),
+            "REST login should store irreversible winbox-verifier"
+        );
+    }
+
+    #[test]
+    fn rest_login_backfills_ssh_hash_and_winbox_verifier_for_pbkdf2_user() {
+        let pbkdf2 = openros_auth::hash_password("hello");
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::default()));
+        {
+            let mut g = engine.lock().unwrap();
+            let mut row = BTreeMap::new();
+            row.insert("name".into(), "alice".into());
+            row.insert("group".into(), "full".into());
+            row.insert("password".into(), pbkdf2.clone());
+            row.insert("disabled".into(), "no".into());
+            g.add_generic_entry("user", row).unwrap();
+            let groups = g.backend().list_generic("user/group");
+            let users = g.backend().list_generic("user");
+            auth.lock().unwrap().sync_from_tables(&groups, &users);
+        }
+
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), "Basic YWxpY2U6aGVsbG8=".into());
+        let req = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/system/identity".into(),
+            headers: hdrs,
+            body: Vec::new(),
+        };
+        let resp = handle_http_request(&req, &engine, &auth);
+        assert_eq!(resp.status, 200);
+
+        let users = engine.lock().unwrap().backend().list_generic("user");
+        let alice = users
+            .iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("alice"))
+            .unwrap();
+        assert_eq!(
+            alice.get("password").map(String::as_str),
+            Some(pbkdf2.as_str())
+        );
+        assert!(
+            alice
+                .get("winbox-verifier")
+                .and_then(|v| openros_auth::winbox_srp::decode_winbox_verifier(v))
+                .is_some()
+        );
+        assert!(
+            alice
+                .get("ssh-hash")
+                .is_some_and(|h| openros_auth::is_crypt_hash(h))
+        );
+    }
+
+    #[test]
+    fn generic_rest_get_never_echoes_secret_shaped_fields_on_any_table() {
+        let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("pw123")));
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), basic_hdr("admin", "pw123"));
+        hdrs.insert("x-openros-request".into(), "1".into());
+
+        // A WireGuard interface's `private-key` must never come back over GET, exactly the
+        // scenario reported: create one through the real CLI path (which generates a real
+        // keypair, same as `/interface wireguard add` would), then read it back over REST.
+        {
+            let mut g = engine.lock().unwrap();
+            g.execute("/interface wireguard add name=wg1", "admin")
+                .unwrap();
+        }
+        let real_priv_key = {
+            let g = engine.lock().unwrap();
+            g.backend()
+                .list_generic("interface/wireguard")
+                .into_iter()
+                .find(|r| r.get("name").map(String::as_str) == Some("wg1"))
+                .and_then(|r| r.get("private-key").cloned())
+                .expect("private-key must have been generated")
+        };
+        assert!(!real_priv_key.is_empty());
+
+        let get = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/generic/interface/wireguard".into(),
+            headers: hdrs.clone(),
+            body: Vec::new(),
+        };
+        let resp = handle_http_request(&get, &engine, &auth);
+        assert_eq!(resp.status, 200);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(
+            !body.contains(&real_priv_key),
+            "private-key leaked over REST GET: {body}"
+        );
+        assert!(
+            body.contains("wg1"),
+            "non-secret fields must still round-trip: {body}"
+        );
+
+        // Same protection on a table that was never special-cased before this fix.
+        let put2 = HttpRequest {
+            method: "PUT".into(),
+            path: "/rest/generic/user-manager/router".into(),
+            headers: hdrs.clone(),
+            body: br#"{"name":"nas1","address":"192.168.88.1","shared-secret":"radsec123"}"#
+                .to_vec(),
+        };
+        assert_eq!(handle_http_request(&put2, &engine, &auth).status, 201);
+        let get2 = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/generic/user-manager/router".into(),
+            headers: hdrs,
+            body: Vec::new(),
+        };
+        let resp2 = handle_http_request(&get2, &engine, &auth);
+        let body2 = String::from_utf8_lossy(&resp2.body);
+        assert!(
+            !body2.contains("radsec123"),
+            "shared-secret leaked over REST GET on a table with no prior special case: {body2}"
+        );
+    }
+
+    #[test]
+    fn rest_generic_scheduler_always_stamps_real_actor_as_owner() {
+        let mut eng = Engine::new(MockBackend::new());
+        eng.execute("/user add name=noc group=write password=nocpw", "admin")
+            .unwrap();
+        let mut auth_store = AuthStore::with_admin_password("adminpw");
+        auth_store.sync_from_tables(
+            &eng.backend().list_generic("user/group"),
+            &eng.backend().list_generic("user"),
+        );
+
+        let engine = Arc::new(Mutex::new(eng));
+        let auth = Arc::new(Mutex::new(auth_store));
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), basic_hdr("noc", "nocpw"));
+        hdrs.insert("x-openros-request".into(), "1".into());
+
+        // Attempt to spoof owner=admin via PUT /rest/generic/system/scheduler
+        let put = HttpRequest {
+            method: "PUT".into(),
+            path: "/rest/generic/system/scheduler".into(),
+            headers: hdrs.clone(),
+            body: br#"{"name":"spoof","owner":"admin","on-event":"/user add name=bad group=full password=x"}"#.to_vec(),
+        };
+        let resp = handle_http_request(&put, &engine, &auth);
+        assert_eq!(resp.status, 201);
+        let id = serde_json::from_slice::<JsonValue>(&resp.body)
+            .unwrap()
+            .get("ret")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+
+        let owner_after_put = engine
+            .lock()
+            .unwrap()
+            .backend()
+            .list_generic("system/scheduler")
+            .into_iter()
+            .find(|r| r.get(".id").map(String::as_str) == Some(id.as_str()))
+            .and_then(|r| r.get("owner").cloned());
+        assert_eq!(owner_after_put.as_deref(), Some("noc"));
+
+        // Attempt to spoof owner=admin via PATCH /rest/generic/system/scheduler/<id>
+        let patch = HttpRequest {
+            method: "PATCH".into(),
+            path: format!("/rest/generic/system/scheduler/{id}"),
+            headers: hdrs,
+            body: br#"{"owner":"admin"}"#.to_vec(),
+        };
+        assert_eq!(handle_http_request(&patch, &engine, &auth).status, 200);
+        let owner_after_patch = engine
+            .lock()
+            .unwrap()
+            .backend()
+            .list_generic("system/scheduler")
+            .into_iter()
+            .find(|r| r.get(".id").map(String::as_str) == Some(id.as_str()))
+            .and_then(|r| r.get("owner").cloned());
+        assert_eq!(owner_after_patch.as_deref(), Some("noc"));
+    }
+
+    #[test]
+    fn rest_get_rejects_cli_mutations_in_url_path() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::default()));
+        {
+            let mut g = engine.lock().unwrap();
+            g.execute("/user add name=noc group=write password=nocpw", "admin")
+                .unwrap();
+            let groups = g.backend().list_generic("user/group");
+            let users = g.backend().list_generic("user");
+            auth.lock().unwrap().sync_from_tables(&groups, &users);
+        }
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), "Basic bm9jOm5vY3B3".into()); // noc:nocpw
+
+        for bad_path in [
+            "/rest/ip/firewall/address-list/add/list=uji-t8/address=192.0.2.10",
+            "/rest/ip/firewall/address-list/set/*1/comment=hacked",
+            "/rest/ip/firewall/address-list/remove/*1",
+            "/rest/system/reboot",
+        ] {
+            let req = HttpRequest {
+                method: "GET".into(),
+                path: bad_path.into(),
+                headers: hdrs.clone(),
+                body: Vec::new(),
+            };
+            let resp = handle_http_request(&req, &engine, &auth);
+            assert_eq!(
+                resp.status, 405,
+                "GET {bad_path} must be rejected with 405 Method Not Allowed"
+            );
+        }
+
+        // Normal read-only GET still works.
+        let ok_req = HttpRequest {
+            method: "GET".into(),
+            path: "/rest/ip/firewall/address-list".into(),
+            headers: hdrs,
+            body: Vec::new(),
+        };
+        let ok_resp = handle_http_request(&ok_req, &engine, &auth);
+        assert_eq!(ok_resp.status, 200);
+        assert_eq!(
+            engine
+                .lock()
+                .unwrap()
+                .backend()
+                .list_generic("ip/firewall/address-list")
+                .len(),
+            0,
+            "GET must never create firewall address-list entries"
         );
     }
 }

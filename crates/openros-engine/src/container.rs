@@ -95,15 +95,26 @@ pub fn safe_container_name(raw: &str) -> String {
 }
 
 /// Resolve bundle root directory for a container.
+///
+/// Always confined under [`CONTAINERS_DIR`] -- only the final path component of `configured` is
+/// used (same sandboxing as `openros_engine::Engine::resolve_file_path`), so an absolute path or
+/// a `../` traversal can never point this at an arbitrary directory. This matters beyond simple
+/// confinement: the container's bundle directory is `std::fs::remove_dir_all`'d on delete, so an
+/// unconfined `root-dir` -- reachable with only `Policy::Write` via
+/// `PUT /rest/generic/container/list` -- would let that actor recursively delete anything on the
+/// filesystem their privilege can reach, not just this container's own files.
 pub fn resolve_root_dir(name: &str, configured: &str) -> PathBuf {
     let trimmed = configured.trim();
-    if !trimmed.is_empty() && trimmed.starts_with('/') {
-        PathBuf::from(trimmed)
-    } else if !trimmed.is_empty() {
-        PathBuf::from(CONTAINERS_DIR).join(trimmed)
+    let base_name = if trimmed.is_empty() {
+        safe_container_name(name)
     } else {
-        PathBuf::from(CONTAINERS_DIR).join(safe_container_name(name))
-    }
+        PathBuf::from(trimmed)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| safe_container_name(name))
+    };
+    PathBuf::from(CONTAINERS_DIR).join(base_name)
 }
 
 /// Parse an OCI / Docker image reference into `(registry, repository, tag)`.
@@ -969,5 +980,33 @@ mod tests {
         assert_eq!(parsed["process"]["args"][1], "-c");
         assert!(cfg.contains("TZ=Asia/Jakarta"));
         assert!(cfg.contains("\"/data\""));
+    }
+
+    #[test]
+    fn resolve_root_dir_never_escapes_containers_dir() {
+        // Reachable with only `Policy::Write` via `PUT /rest/generic/container/list` -- an
+        // unconfined `root-dir` here is a recursive-delete-anything primitive, since the
+        // resolved path is `std::fs::remove_dir_all`'d when the container is removed.
+        for evil in ["/", "/rw/etc/openros", "/etc", "../../etc", "../../../"] {
+            let resolved = resolve_root_dir("victim", evil);
+            assert!(
+                resolved.starts_with(CONTAINERS_DIR),
+                "{evil:?} resolved to {resolved:?}, escaping {CONTAINERS_DIR}"
+            );
+            assert_ne!(
+                resolved,
+                PathBuf::from(CONTAINERS_DIR),
+                "{evil:?} must not resolve to the containers dir itself"
+            );
+        }
+        // Legitimate configured name still resolves predictably inside the sandbox.
+        assert_eq!(
+            resolve_root_dir("victim", "my-bundle"),
+            PathBuf::from(CONTAINERS_DIR).join("my-bundle")
+        );
+        assert_eq!(
+            resolve_root_dir("victim", ""),
+            PathBuf::from(CONTAINERS_DIR).join("victim")
+        );
     }
 }

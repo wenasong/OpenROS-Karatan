@@ -25,7 +25,7 @@ OUT="${ROOT}/build"
 NPROC="${NPROC:-$(nproc 2>/dev/null || echo 4)}"
 RUST_TARGET="${RUST_TARGET:-x86_64-unknown-linux-musl}"
 PKG_VERSION="${PKG_VERSION:-$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")}"
-PKG_VERSION="${PKG_VERSION:-0.8.1}"
+PKG_VERSION="${PKG_VERSION:-0.8.10}"
 RELEASE_SUFFIX="${RELEASE_SUFFIX:-WO}"
 RELEASE_VERSION="${RELEASE_VERSION:-${PKG_VERSION}${RELEASE_SUFFIX:+-${RELEASE_SUFFIX}}-${KERNEL_VERSION}}"
 ISO_NAME="${ISO_NAME:-openros-rust-${RELEASE_VERSION}-x86_64.iso}"
@@ -819,6 +819,8 @@ export OPENROS_CONFIG=/rw/etc/openros/config.json
 export OPENROS_IPC_SOCKET=/run/openrosd.sock
 
 mkdir -p /dev/pts /rw/etc/openros /rw/etc/dropbear /rw/files /rw/packages /rw/upgrade /run/openros-ssh/admin/.ssh /etc/openros/packages.d /run/bird /etc/bird /run/frr /var/run/frr /var/tmp/frr /var/lib/frr /etc/frr /etc/swanctl/conf.d /etc/ppp/peers
+# /etc is a tmpfs overlay: keep the SSH host keys on /rw so they survive a reboot
+mount -o bind /rw/etc/dropbear /etc/dropbear 2>/dev/null || true
 chmod 1777 /rw/files 2>/dev/null || true
 chown -R 1000:1000 /run/openros-ssh/admin 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
@@ -1059,7 +1061,7 @@ spawn_cli() {
     (
         export TERM="$term_type"
         while true; do
-            setsid -c /bin/openrosd cli <"$tty_dev" >"$tty_dev" 2>&1 || true
+            setsid -c /bin/openrosd cli --login <"$tty_dev" >"$tty_dev" 2>&1 || true
             sleep 1
         done
     ) &
@@ -1075,7 +1077,7 @@ fi
 # Fallback if neither tty1 nor ttyS0 was available
 if [ ! -c /dev/tty1 ] && { [ ! -c /dev/ttyS0 ] || ! stty -F /dev/ttyS0 >/dev/null 2>&1; }; then
     while true; do
-        /bin/openrosd cli || true
+        /bin/openrosd cli --login || true
         sleep 1
     done
 fi

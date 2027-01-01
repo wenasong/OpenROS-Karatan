@@ -182,6 +182,7 @@ a{color:var(--accent);text-decoration:none}
 .kpi .k-sub{font-size:11px;color:var(--text-muted);margin-top:2px}
 .prog{height:6px;background:var(--bg-pill);border-radius:999px;overflow:hidden;margin-top:6px}
 .prog > i{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .3s}
+@keyframes pulse{0%,100%{opacity:.45}50%{opacity:1}}
 /* Form layout */
 .form-grid{display:grid;grid-template-columns:180px 1fr;gap:8px 14px;align-items:center;max-width:680px}
 .form-grid label{text-align:right;font-weight:500;color:var(--text-muted);font-size:12px}
@@ -456,6 +457,7 @@ const NAV = [
     { id:'system/identity', label:'Identity' },
     { id:'system/clock', label:'Clock' },
     { id:'system/packages', label:'Packages' },
+    { id:'system/license', label:'License' },
     { id:'system/security', label:'Security & CVE/KEV' },
     { id:'system/users', label:'Users' },
     { id:'system/ntp', label:'NTP Client' },
@@ -1212,14 +1214,22 @@ const VIEWS = {
   'system/clock': { title:'System Clock', icon:'system', tabs:[{ id:'clk', label:'Clock', kind:'singleton', endpoint:'/rest/system/clock', fields:[{k:'time-zone-name',l:'Time Zone Name',def:'Asia/Jakarta'}]}] },
   'system/packages': {
     title:'Packages', icon:'system',
-    tabs:[{ id:'list', label:'Packages', endpoint:'/rest/system/package', readonly:true, cols:[
-      {k:'name',l:'Name'},{k:'version',l:'Version'},{k:'installed',l:'Installed'},{k:'build-time',l:'Build Time'},{k:'scheduled',l:'Scheduled'}
-    ]}],
+    tabs:[
+      { id:'list', label:'Packages', endpoint:'/rest/system/package', readonly:true, cols:[
+        {k:'name',l:'Name'},{k:'version',l:'Version'},{k:'installed',l:'Installed'},{k:'build-time',l:'Build Time'},{k:'scheduled',l:'Scheduled'}
+      ]},
+      { id:'update', label:'Check For Updates', kind:'pkg_update' }
+    ],
     actions:[
-      { label:'Check For Updates', fn:()=>quickExec('/system package update check-for-updates') },
+      { label:'Check For Updates', fn:()=>{ switchSubTab('update'); runPkgUpdateAction('check'); } },
       { label:'Reboot to Apply', danger:true, fn:()=>confirmExec('Reboot to apply scheduled packages?','/system reboot') }
     ],
     configs:[{ label:'Upload .orospkg in Files', fn:()=>navigate('files') }]
+  },
+  'system/license': {
+    title:'License', icon:'system',
+    tabs:[{ id:'lic', label:'License Info', kind:'license' }],
+    actions:[{ label:'Security & SBOM', fn:()=>navigate('system/security') }]
   },
   'system/security': {
     title:'Security — SBOM & CVE / CISA KEV', icon:'system',
@@ -1475,6 +1485,11 @@ function toast(msg, isErr=false){
 
 function esc(s){
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function safeHttpUrl(u){
+  const s = String(u ?? '').trim();
+  return /^https?:\/\//i.test(s) ? s : '#';
 }
 
 function fmtBps(bps){
@@ -1781,6 +1796,10 @@ async function refreshCurrent(){
     }else if(tab.kind === 'resources'){
       await pollOverview();
       renderResourcesView();
+    }else if(tab.kind === 'pkg_update'){
+      await renderPkgUpdateView();
+    }else if(tab.kind === 'license'){
+      await renderLicenseView();
     }else if(tab.kind === 'quickset'){
       await pollOverview();
       await renderQuickSetView();
@@ -2054,6 +2073,7 @@ async function saveIfaceModal(name){
 function openFormModal(existing){
   const tab = activeTabSpec();
   const isEdit = !!existing;
+  const isSelfUser = isEdit && tab.endpoint === '/rest/user' && creds && existing.name === creds.user;
   window._modalOriginal = isEdit ? { ...existing } : null;
   const id = isEdit ? (existing['.id'] || existing.name) : null;
   document.getElementById('modal-title').textContent = (isEdit ? 'Edit ' : 'New ') + tab.label;
@@ -2069,7 +2089,8 @@ function openFormModal(existing){
       // [V-01] Preserve any existing custom value (e.g. custom user group) not in static opts
       const opts = f.opts.slice();
       if(isEdit && val !== '' && !opts.includes(String(val))) opts.push(String(val));
-      fieldsHtml += `<select id="ef-${f.k}">${opts.map(o=>`<option value="${esc(o)}" ${String(val)===o?'selected':''}>${esc(o||'(none)')}</option>`).join('')}</select>`;
+      const lockSelfGroup = isSelfUser && f.k === 'group';
+      fieldsHtml += `<select id="ef-${f.k}"${lockSelfGroup?' disabled title="Cannot change your own group while logged in"':''}>${opts.map(o=>`<option value="${esc(o)}" ${String(val)===o?'selected':''}>${esc(o||'(none)')}</option>`).join('')}</select>`;
     }else if(f.type === 'textarea'){
       fieldsHtml += `<textarea id="ef-${f.k}" placeholder="${esc(f.placeholder||'')}">${esc(val)}</textarea>`;
     }else{
@@ -2079,9 +2100,9 @@ function openFormModal(existing){
   fieldsHtml += '</div>';
   document.getElementById('modal-body').innerHTML = fieldsHtml;
   document.getElementById('modal-ftr').innerHTML = `
-    ${isEdit && !tab.noAdd ? `<button class="btn danger" style="margin-right:auto" onclick="deleteFromModal('${esc(id)}')">Remove</button>` : ''}
+    ${isEdit && !tab.noAdd && !isSelfUser ? `<button class="btn danger" style="margin-right:auto" data-id="${esc(id)}" onclick="deleteFromModal(this.dataset.id)">Remove</button>` : ''}
     <button class="btn" onclick="closeModal()">Cancel</button>
-    <button class="btn primary" onclick="saveFormModal(${isEdit?`'${esc(id)}'`:'null'})">OK</button>`;
+    <button class="btn primary" data-id="${isEdit?esc(id):''}" onclick="saveFormModal(this.dataset.id||null)">OK</button>`;
   document.getElementById('modal-bg').classList.add('open');
 }
 
@@ -2196,6 +2217,125 @@ function renderResourcesView(){
           <label>Kernel</label><input value="${esc(r.kernel||'')}" disabled>
           <label>Free Memory</label><input value="${fmtBytes((r.free_memory_kib||0)*1024)}" disabled>
           <label>Total Memory</label><input value="${fmtBytes((r.total_memory_kib||0)*1024)}" disabled>
+        </div>
+      </div>
+    </div>`;
+}
+
+let _pkgUpdateTimer = null;
+
+function stopPkgUpdatePolling(){
+  if(_pkgUpdateTimer){
+    clearInterval(_pkgUpdateTimer);
+    _pkgUpdateTimer = null;
+  }
+}
+
+async function renderPkgUpdateView(){
+  stopPkgUpdatePolling();
+  const pane = document.getElementById('content-pane');
+  const st = await api('GET', '/rest/system/package/update/status');
+  const ch = st.channel || 'stable';
+  const busy = !!st.busy || st.state === 2;
+  const pct = (typeof st.progress_pct === 'number') ? st.progress_pct : (busy ? null : 0);
+  const canDownload = !!st.download_available && st.state === 1 && !busy;
+  const barWidth = (pct !== null && pct > 0) ? pct : (busy ? 35 : 0);
+  const barStyle = busy && pct === null ? 'width:35%;opacity:.75;animation:pulse 1.2s infinite ease-in-out' : `width:${barWidth}%`;
+  const statusColor = String(st.status||'').startsWith('ERROR:') ? 'var(--danger)' : (busy ? 'var(--accent)' : 'var(--text-strong)');
+
+  pane.innerHTML = `
+    <div class="pane-pad">
+      <div class="grid-4" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr))">
+        <div class="kpi"><div class="k-lbl">Installed Version</div><div class="k-val">${esc(st.installed_version || '-')}</div></div>
+        <div class="kpi"><div class="k-lbl">Latest Version</div><div class="k-val">${esc(st.latest_version || '-')}</div></div>
+        <div class="kpi"><div class="k-lbl">Channel</div><div class="k-val" style="font-size:15px">${esc(ch)}</div></div>
+        <div class="kpi"><div class="k-lbl">Progress</div><div class="k-val" id="pu-pct">${pct !== null && busy ? (pct + '%') : (busy ? '...' : (st.state===1?'Ready':'Idle'))}</div></div>
+      </div>
+      <div class="card">
+        <h3>System Package Update</h3>
+        <div class="form-grid" style="grid-template-columns:150px 1fr">
+          <label>Channel</label>
+          <select id="pu-channel">
+            ${['stable','long-term','testing','development'].map(c=>`<option value="${c}" ${c===ch?'selected':''}>${c}</option>`).join('')}
+          </select>
+          <label>Status</label>
+          <div>
+            <div id="pu-status" style="font-weight:600;color:${statusColor}">${esc(st.status || 'System is up to date')}</div>
+            <div class="prog" style="height:8px;margin-top:8px"><i id="pu-bar" style="${barStyle}"></i></div>
+          </div>
+        </div>
+        <div class="form-actions" style="flex-wrap:wrap">
+          <button class="btn primary" ${busy?'disabled':''} onclick="runPkgUpdateAction('check')">Check For Updates</button>
+          <button class="btn" ${canDownload?'':'disabled'} onclick="runPkgUpdateAction('download')">Download</button>
+          <button class="btn primary" ${canDownload?'':'disabled'} onclick="runPkgUpdateAction('install')">Download &amp; Install</button>
+          ${busy ? `<button class="btn danger" onclick="runPkgUpdateAction('cancel')">Cancel</button>` : ''}
+          <button class="btn" style="margin-left:auto" onclick="confirmExec('Reboot router to apply upgrade?','/system reboot')">Reboot</button>
+        </div>
+      </div>
+      ${st.changelog ? `<div class="card"><h3>Changelog</h3><pre class="code-area" style="min-height:140px;max-height:280px;overflow:auto;margin:0;white-space:pre-wrap">${esc(st.changelog)}</pre></div>` : ''}
+    </div>`;
+
+  if(busy){
+    _pkgUpdateTimer = setInterval(async ()=>{
+      if(currentViewId !== 'system/packages' || currentSubTabId !== 'update'){
+        stopPkgUpdatePolling();
+        return;
+      }
+      try{
+        const s = await api('GET', '/rest/system/package/update/status');
+        const stillBusy = !!s.busy || s.state === 2;
+        const stEl = document.getElementById('pu-status');
+        const barEl = document.getElementById('pu-bar');
+        const pctEl = document.getElementById('pu-pct');
+        if(stEl) stEl.textContent = s.status || '';
+        if(typeof s.progress_pct === 'number'){
+          if(barEl){ barEl.style.width = s.progress_pct + '%'; barEl.style.opacity = '1'; }
+          if(pctEl) pctEl.textContent = s.progress_pct + '%';
+        }
+        if(!stillBusy){
+          stopPkgUpdatePolling();
+          renderPkgUpdateView();
+        }
+      }catch(_){
+        stopPkgUpdatePolling();
+      }
+    }, 1000);
+  }
+}
+
+async function runPkgUpdateAction(action){
+  const chEl = document.getElementById('pu-channel');
+  const channel = chEl ? chEl.value : undefined;
+  try{
+    const r = await api('POST', '/rest/system/package/update/action', channel ? {action, channel} : {action});
+    toast(r.status || ('Update action: ' + action));
+    await renderPkgUpdateView();
+  }catch(e){
+    toast(e.message, true);
+  }
+}
+
+async function renderLicenseView(){
+  const res = await api('/rest/system/license').catch(() => []);
+  const info = (Array.isArray(res) ? res[0] : res) || {};
+  document.getElementById('content-pane').innerHTML = `
+    <div class="pane-pad">
+      <div class="grid-4">
+        <div class="kpi"><div class="k-lbl">License</div><div class="k-val">${esc(info.license || 'MIT License')}</div><div class="k-sub">Open-source</div></div>
+        <div class="kpi"><div class="k-lbl">Software ID</div><div class="k-val" style="font-size:16px">${esc(info['software-id'] || 'OROS-0000-0000')}</div><div class="k-sub">Installation ID</div></div>
+        <div class="kpi"><div class="k-lbl">Product</div><div class="k-val">${esc(info.product || 'OpenROS-Rust')}</div><div class="k-sub">v${esc(info.version || '')}</div></div>
+        <div class="kpi"><div class="k-lbl">Key Required</div><div class="k-val">No</div><div class="k-sub">No expiration timer</div></div>
+      </div>
+      <div class="card">
+        <h3>License &amp; Attribution</h3>
+        <div class="form-grid">
+          <label>Software ID</label><input value="${esc(info['software-id'] || '')}" disabled>
+          <label>License</label><input value="${esc(info.license || 'MIT License')}" disabled>
+          <label>Copyright</label><input value="${esc(info.copyright || '')}" disabled>
+          <label>Upstream Reference</label><input value="${esc(info['upstream-reference'] || '')}" disabled>
+          <label>License File</label><input value="${esc(info['license-file'] || '/usr/share/doc/openros/LICENSE')}" disabled>
+          <label>Third-Party Notices</label><input value="${esc(info['third-party-notices'] || '/usr/share/doc/openros/THIRD_PARTY_NOTICES.md')}" disabled>
+          <label>Notice</label><input value="${esc(info.notice || 'Independent open-source software; not affiliated with MikroTik.')}" disabled>
         </div>
       </div>
     </div>`;
@@ -2395,9 +2535,9 @@ async function renderBirdSessions(){
                 <td style="font-size:11px"><code>${esc(s.input_filter||'-')}</code> / <code>${esc(s.output_filter||'-')}</code></td>
                 <td>${esc(s.since||'')}</td>
                 <td style="white-space:nowrap">
-                  <button class="btn" style="padding:2px 7px;font-size:11px" onclick="runBirdAction('reload','${esc(s.protocol)}')">Reload</button>
-                  <button class="btn" style="padding:2px 7px;font-size:11px" onclick="runBirdAction('restart','${esc(s.protocol)}')">Restart</button>
-                  <button class="btn" style="padding:2px 7px;font-size:11px" onclick="window._birdRouteProto='${esc(s.protocol)}';switchSubTab('bird_routes')">Routes</button>
+                  <button class="btn" style="padding:2px 7px;font-size:11px" data-proto="${esc(s.protocol)}" onclick="runBirdAction('reload',this.dataset.proto)">Reload</button>
+                  <button class="btn" style="padding:2px 7px;font-size:11px" data-proto="${esc(s.protocol)}" onclick="runBirdAction('restart',this.dataset.proto)">Restart</button>
+                  <button class="btn" style="padding:2px 7px;font-size:11px" data-proto="${esc(s.protocol)}" onclick="window._birdRouteProto=this.dataset.proto;switchSubTab('bird_routes')">Routes</button>
                 </td>
               </tr>`;
             }).join('') || '<tr><td colspan="11" style="padding:20px;text-align:center;color:var(--text-muted)">No active BIRD 3 BGP sessions. Add a peer in the <b>Connections</b> tab.</td></tr>'}
@@ -2608,7 +2748,7 @@ async function renderAccelPppPanel(){
           <tbody>
             ${sess.map(s=>`<tr>
               <td><code>${esc(s.interface)}</code></td><td><b>${esc(s.name)}</b></td><td><code>${esc(s.caller_id)}</code></td><td><code>${esc(s.address)}</code></td><td>${esc(s.encoding)}</td>
-              <td><button class="btn" style="padding:2px 8px;font-size:11px" onclick="runAccelAction('terminate','${esc(s.interface)}')">Kick</button></td>
+              <td><button class="btn" style="padding:2px 8px;font-size:11px" data-iface="${esc(s.interface)}" onclick="runAccelAction('terminate',this.dataset.iface)">Kick</button></td>
             </tr>`).join('') || '<tr><td colspan="6" style="padding:18px;text-align:center;color:var(--text-muted)">No active PPPoE subscriber sessions.</td></tr>'}
           </tbody>
         </table>
@@ -2725,7 +2865,7 @@ async function renderSecurityCveKev(){
             ${filtered.map(f=>`<tr>
               <td>${f.is_kev ? `<span class="badge" style="background:#ef4444;color:#fff">KEV</span>` : `<span style="color:var(--text-muted)">no</span>`}</td>
               <td><b>${esc(f.severity||'MEDIUM')}</b></td>
-              <td><a href="${esc(f.url||'#')}" target="_blank" rel="noopener" style="color:var(--accent)"><code>${esc(f.cve||f.id)}</code></a></td>
+              <td><a href="${esc(safeHttpUrl(f.url))}" target="_blank" rel="noopener" style="color:var(--accent)"><code>${esc(f.cve||f.id)}</code></a></td>
               <td><b>${esc(f.component)}</b> <span style="color:var(--text-muted);font-size:11px">(${esc(f.layer)})</span></td>
               <td><code>${esc(f.version)}</code></td>
               <td><code>${esc(f.fixed_version||'-')}</code></td>

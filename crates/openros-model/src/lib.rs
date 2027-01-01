@@ -175,6 +175,21 @@ pub const MENUS: &[MenuSpec] = &[
         description: "Editable login banner and MOTD",
     },
     MenuSpec {
+        path: "system/license",
+        singleton: true,
+        columns: &[
+            "software-id",
+            "license",
+            "product",
+            "version",
+            "upstream-reference",
+            "license-file",
+            "third-party-notices",
+        ],
+        verbs: &["print", "export"],
+        description: "OpenROS-Rust MIT license and installation ID",
+    },
+    MenuSpec {
         path: "system/logging",
         singleton: false,
         columns: &["topics", "prefix", "action", "disabled", "comment"],

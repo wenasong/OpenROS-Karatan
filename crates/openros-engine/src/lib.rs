@@ -218,8 +218,12 @@ impl<B: SystemBackend> Engine<B> {
     pub fn add_generic_entry(
         &mut self,
         table: &str,
-        fields: BTreeMap<String, String>,
+        mut fields: BTreeMap<String, String>,
     ) -> Result<String, String> {
+        if table == "user" {
+            let uname = fields.get("name").cloned().unwrap_or_default();
+            protect_user_credentials(&uname, &mut fields);
+        }
         let id = self.backend.add_generic(table, fields)?;
         self.bump_revision();
         self.persist_if_enabled()?;
@@ -230,12 +234,54 @@ impl<B: SystemBackend> Engine<B> {
         &mut self,
         table: &str,
         id: &str,
-        fields: BTreeMap<String, String>,
+        mut fields: BTreeMap<String, String>,
     ) -> Result<(), String> {
+        if table == "user" && fields.contains_key("password") {
+            let uname = fields.get("name").cloned().unwrap_or_else(|| {
+                self.backend
+                    .list_generic("user")
+                    .into_iter()
+                    .find(|r| r.get(".id").map(String::as_str) == Some(id))
+                    .and_then(|r| r.get("name").cloned())
+                    .unwrap_or_default()
+            });
+            protect_user_credentials(&uname, &mut fields);
+        }
         self.backend.set_generic(table, id, fields)?;
         self.bump_revision();
         self.persist_if_enabled()?;
         Ok(())
+    }
+
+    /// Migrate any legacy plaintext passwords in the `user` table to salted PBKDF2 hashes
+    /// plus irreversible WinBox EC-SRP5 verifiers (`winbox-verifier`). Returns the number
+    /// of user rows migrated.
+    pub fn migrate_plaintext_user_passwords(&mut self) -> usize {
+        let rows = self.backend.list_generic("user");
+        let mut migrated = 0usize;
+        for r in rows {
+            let Some(id) = r.get(".id") else {
+                continue;
+            };
+            let Some(pw) = r.get("password") else {
+                continue;
+            };
+            if pw.is_empty() || openros_auth::is_stored_password_hash(pw) {
+                continue;
+            }
+            let uname = r.get("name").map(String::as_str).unwrap_or("");
+            let mut patch = BTreeMap::new();
+            patch.insert("password".into(), pw.clone());
+            protect_user_credentials(uname, &mut patch);
+            if self.backend.set_generic("user", id, patch).is_ok() {
+                migrated += 1;
+            }
+        }
+        if migrated > 0 {
+            self.bump_revision();
+            let _ = self.persist_if_enabled();
+        }
+        migrated
     }
 
     pub fn remove_generic_entry(&mut self, table: &str, id: &str) -> Result<(), String> {
@@ -587,9 +633,18 @@ impl<B: SystemBackend> Engine<B> {
 
     /// Check whether `actor` holds `policy` according to `/user` and `/user/group`.
     pub fn actor_has_policy(&self, actor: &str, policy: openros_auth::Policy) -> bool {
+        // [security] `"scheduler"` used to be in this unconditional-bypass list: the daemon's
+        // `/system scheduler` runner passed it as a fixed, always-trusted actor for every job,
+        // regardless of who actually created or last edited that job. An actor with nothing
+        // more than `Policy::Write` -- not an admin -- could schedule `/user add ... group=full`
+        // and get a brand new full-admin account once the job fired. The daemon now passes the
+        // job's own `owner` field (the real actor who created or last edited it) instead, so
+        // this bypass is gone; it is not listed as `unreachable` since nothing stops some other
+        // caller from passing the literal string `"scheduler"` by mistake in the future, and
+        // this comment is what should stop that from quietly reopening the hole.
         if matches!(
             actor,
-            "" | "root" | "system" | "cloud-init" | "scheduler" | "startup" | "boot" | "cli"
+            "" | "root" | "system" | "cloud-init" | "startup" | "boot" | "cli"
         ) {
             return true;
         }
@@ -1194,7 +1249,9 @@ impl<B: SystemBackend> Engine<B> {
                         let expanded_args = self.expand_find_expressions(menu, &args, actor)?;
                         self.dispatch(menu, &v, &expanded_args, actor)?
                     }
-                    ResolvedMenu::Schema(ref path) => self.dispatch_schema_menu(path, &v, &args)?,
+                    ResolvedMenu::Schema(ref path) => {
+                        self.dispatch_schema_menu(path, &v, &args, actor)?
+                    }
                 };
 
                 // [H-16] Apply `print where <k=v | k!=v | k~pat>` filter uniformly on CLI print output
@@ -1480,8 +1537,9 @@ impl<B: SystemBackend> Engine<B> {
         path: &str,
         verb: &str,
         args: &[String],
+        actor: &str,
     ) -> Result<CommandOutput, String> {
-        let (positional, kv) = parse_args(args);
+        let (positional, mut kv) = parse_args(args);
         // [I-07] Unify CLI `/container` with WinBox/WebFig `container/list` table
         let path = if path == "container" {
             "container/list"
@@ -1609,6 +1667,12 @@ impl<B: SystemBackend> Engine<B> {
                 })
             }
             "add" => {
+                if matches!(
+                    path,
+                    "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+                ) {
+                    kv.insert("owner".into(), actor.to_string());
+                }
                 let id = self.backend.add_generic(path, kv)?;
                 Ok(ret_output(id))
             }
@@ -1617,6 +1681,12 @@ impl<B: SystemBackend> Engine<B> {
                 let targets = self.resolve_targets(&positional, &kv, &rows, false)?;
                 let mut updates = kv.clone();
                 updates.remove("numbers");
+                if matches!(
+                    path,
+                    "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+                ) {
+                    updates.insert("owner".into(), actor.to_string());
+                }
                 for t in targets {
                     self.backend.set_generic(path, &t, updates.clone())?;
                 }
@@ -2623,6 +2693,36 @@ impl<B: SystemBackend> Engine<B> {
                 }
                 Ok(CommandOutput::empty())
             }
+            ("system/license", "print") => {
+                let software_id = system_software_id();
+                let license = "MIT License";
+                let product = "OpenROS-Rust";
+                let version = env!("CARGO_PKG_VERSION");
+                let copyright = "Copyright (c) 2026 OpenROS-Rust contributors";
+                let upstream_ref = "PawanOsman/OpenROS (MIT License)";
+                let license_file = "/usr/share/doc/openros/LICENSE";
+                let notices_file = "/usr/share/doc/openros/THIRD_PARTY_NOTICES.md";
+                let notice = "Independent open-source software; not affiliated with MikroTik.";
+                let mut row = BTreeMap::new();
+                row.insert("software-id".into(), software_id.clone());
+                row.insert("license".into(), license.into());
+                row.insert("product".into(), product.into());
+                row.insert("version".into(), version.into());
+                row.insert("copyright".into(), copyright.into());
+                row.insert("upstream-reference".into(), upstream_ref.into());
+                row.insert("license-file".into(), license_file.into());
+                row.insert("third-party-notices".into(), notices_file.into());
+                row.insert("notice".into(), notice.into());
+                Ok(CommandOutput {
+                    text: format!(
+                        "          software-id: {software_id}\n              license: {license}\n              product: {product}\n              version: {version}\n            copyright: {copyright}\n   upstream-reference: {upstream_ref}\n         license-file: {license_file}\n  third-party-notices: {notices_file}\n               notice: {notice}\n"
+                    ),
+                    rows: vec![row],
+                })
+            }
+            ("system/license", "export") => Ok(CommandOutput::message(
+                "# OpenROS-Rust is open-source software under the MIT License (no license key required).\n# See /usr/share/doc/openros/LICENSE and /usr/share/doc/openros/THIRD_PARTY_NOTICES.md.\n",
+            )),
             ("system/note", "print") => {
                 let saved = self
                     .backend
@@ -5166,7 +5266,10 @@ impl<B: SystemBackend> Engine<B> {
                 Ok(CommandOutput { text, rows })
             }
             ("interface/lte/apn", "print") => {
-                let rows = self.list_lte_apn_rows();
+                let mut rows = self.list_lte_apn_rows();
+                for r in &mut rows {
+                    r.retain(|k, _| !is_secret_param_key(k));
+                }
                 let mut lines = vec![
                     " #  NAME             APN                      IP-TYPE  AUTH   PEER-DNS  DEF-ROUTE"
                         .to_string(),
@@ -5239,6 +5342,7 @@ impl<B: SystemBackend> Engine<B> {
                     if add_def_route { "yes" } else { "no" }.into(),
                 );
                 let id = self.backend.add_generic("interface/lte/apn", row.clone())?;
+                row.retain(|k, _| !is_secret_param_key(k));
                 row.insert(".id".into(), id);
                 Ok(CommandOutput {
                     text: String::new(),
@@ -8078,6 +8182,8 @@ impl<B: SystemBackend> Engine<B> {
                     ));
                     let mut sanitized = r.clone();
                     sanitized.remove("password");
+                    sanitized.remove("winbox-verifier");
+                    sanitized.remove("ssh-hash");
                     rows.push(sanitized);
                 }
                 Ok(CommandOutput {
@@ -8108,12 +8214,13 @@ impl<B: SystemBackend> Engine<B> {
                     return Err(format!("user '{name}' already exists"));
                 }
                 let mut fields = BTreeMap::new();
-                fields.insert("name".into(), name);
+                fields.insert("name".into(), name.clone());
                 fields.insert("group".into(), group);
                 fields.insert(
                     "password".into(),
                     kv.get("password").cloned().unwrap_or_default(),
                 );
+                protect_user_credentials(&name, &mut fields);
                 fields.insert(
                     "disabled".into(),
                     if kv
@@ -8154,7 +8261,27 @@ impl<B: SystemBackend> Engine<B> {
                     updates.insert("disabled".into(), if b { "yes" } else { "no" }.into());
                 }
                 for t in targets {
-                    self.backend.set_generic("user", &t, updates.clone())?;
+                    let mut row_updates = updates.clone();
+                    let target_row = rows.iter().find(|r| {
+                        r.get(".id").map(String::as_str) == Some(t.as_str())
+                            || r.get("name").map(String::as_str) == Some(t.as_str())
+                    });
+                    if let (Some(new_group), Some(row)) = (row_updates.get("group"), target_row) {
+                        let target_name = row.get("name").map(String::as_str).unwrap_or("");
+                        let cur_group = row.get("group").map(String::as_str).unwrap_or("");
+                        if target_name == actor && new_group != cur_group {
+                            return Err("cannot change group of currently logged-in user".into());
+                        }
+                    }
+                    if row_updates.contains_key("password") {
+                        let uname = row_updates.get("name").cloned().unwrap_or_else(|| {
+                            target_row
+                                .and_then(|r| r.get("name").cloned())
+                                .unwrap_or_default()
+                        });
+                        protect_user_credentials(&uname, &mut row_updates);
+                    }
+                    self.backend.set_generic("user", &t, row_updates)?;
                 }
                 Ok(CommandOutput::empty())
             }
@@ -8752,8 +8879,30 @@ impl<B: SystemBackend> Engine<B> {
                 fields
                     .entry("disabled".into())
                     .or_insert_with(|| "no".into());
+                // [security] The daemon runs `on-event` as this `owner`, not as a blanket-trusted
+                // actor -- always the real actor creating the entry, never whatever a caller
+                // might pass in `owner=` themselves (that would let a low-privilege actor claim
+                // someone else's identity for a script that runs unattended, later, with that
+                // identity's real permissions).
+                fields.insert("owner".into(), actor.to_string());
                 let id = self.backend.add_generic("system/scheduler", fields)?;
                 Ok(ret_output(id))
+            }
+            ("system/scheduler", "set") => {
+                let rows = self.backend.list_generic("system/scheduler");
+                let targets = self.resolve_targets(&positional, &kv, &rows, false)?;
+                let mut updates = kv.clone();
+                updates.remove("numbers");
+                // [security] Re-stamp `owner` to whoever is editing this entry, same reasoning
+                // as `add`: the daemon runs `on-event` as this entry's `owner`, so an entry must
+                // never keep running with an *earlier* owner's permissions once someone else
+                // has changed what it does. Ignore any `owner=` the caller passed themselves.
+                updates.insert("owner".into(), actor.to_string());
+                for t in targets {
+                    self.backend
+                        .set_generic("system/scheduler", &t, updates.clone())?;
+                }
+                Ok(CommandOutput::empty())
             }
             ("system/ntp/client", "print") => {
                 let cur = self
@@ -10121,7 +10270,14 @@ impl<B: SystemBackend> Engine<B> {
                 })
             }
             (path, "add") => {
-                let id = self.backend.add_generic(path, kv)?;
+                let mut fields = kv.clone();
+                if matches!(
+                    path,
+                    "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+                ) {
+                    fields.insert("owner".into(), actor.to_string());
+                }
+                let id = self.backend.add_generic(path, fields)?;
                 Ok(ret_output(id))
             }
             (path, "set") => {
@@ -10129,6 +10285,12 @@ impl<B: SystemBackend> Engine<B> {
                 let targets = self.resolve_targets(&positional, &kv, &rows, false)?;
                 let mut updates = kv.clone();
                 updates.remove("numbers");
+                if matches!(
+                    path,
+                    "system/scheduler" | "tool/traffic-monitor" | "tool/netwatch"
+                ) {
+                    updates.insert("owner".into(), actor.to_string());
+                }
                 for t in targets {
                     self.backend.set_generic(path, &t, updates.clone())?;
                 }
@@ -10569,7 +10731,11 @@ impl<B: SystemBackend> Engine<B> {
                         .filter(|(k, v)| {
                             !k.starts_with('.')
                                 && !v.is_empty()
-                                && !(tbl == "user" && k.as_str() == "password")
+                                && !(tbl == "user"
+                                    && matches!(
+                                        k.as_str(),
+                                        "password" | "winbox-verifier" | "ssh-hash"
+                                    ))
                         })
                         .map(|(k, v)| format!("{k}={}", quote_rsc(v)))
                         .collect();
@@ -10585,16 +10751,22 @@ impl<B: SystemBackend> Engine<B> {
         out
     }
 
+    /// Resolve a user-supplied file name to a path strictly inside
+    /// [`Self::files_dir`]. Only the final path component of `raw_name` is
+    /// used, so an absolute path (`/etc/passwd`) or a `../` traversal can
+    /// never escape the Files sandbox, matching real RouterOS (file names
+    /// are a flat namespace with no directories).
     fn resolve_file_path(&self, raw_name: &str) -> PathBuf {
-        let candidate = PathBuf::from(raw_name);
-        if candidate.is_absolute() && candidate.exists() {
-            return candidate;
-        }
-        let in_dir = self.files_dir.join(raw_name);
+        let base_name = PathBuf::from(raw_name)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "fetched.dat".to_string());
+        let in_dir = self.files_dir.join(&base_name);
         if in_dir.exists() {
             return in_dir;
         }
-        let with_ext = self.files_dir.join(format!("{raw_name}.backup"));
+        let with_ext = self.files_dir.join(format!("{base_name}.backup"));
         if with_ext.exists() {
             return with_ext;
         }
@@ -11042,7 +11214,7 @@ fn extra_supported_props(menu_path: &str) -> &'static [&'static str] {
             "dying-gasp",
             "add-dns-entries",
         ],
-        "user" => &["password"],
+        "user" => &["password", "winbox-verifier", "ssh-hash"],
         "queue/simple" => &[
             "name",
             "target",
@@ -14652,7 +14824,9 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn is_secret_param_key(key: &str) -> bool {
+/// Returns true if `key` names a credential-shaped field (password, PSK, private key, API
+/// token, etc.) that must never be echoed back in a read response -- only ever written.
+pub fn is_secret_param_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     matches!(
         k.as_str(),
@@ -14679,32 +14853,51 @@ fn is_secret_param_key(key: &str) -> bool {
         || k.ends_with("-key")
 }
 
+fn redact_embedded_secrets(value: &str) -> String {
+    value
+        .split_whitespace()
+        .map(|part| {
+            let trimmed = part.trim_end_matches(';');
+            let trailing_semi = if part.len() > trimmed.len() { ";" } else { "" };
+            if let Some((k, _)) = trimmed.split_once('=')
+                && is_secret_param_key(k)
+            {
+                format!("{k}=***{trailing_semi}")
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Redact sensitive parameter values (passwords, PSKs, secrets, private keys) before recording
 /// an executed CLI line in `/log` so read-only users and remote syslog cannot recover secrets.
+/// Also masks embedded secrets inside quoted script parameters (`on-event=...`, `up-script=...`,
+/// `down-script=...`, `source=...`).
 fn redact_command_secrets(line: &str) -> String {
     let Ok(tokens) = tokenize(line) else {
         // Fallback line-level scan if quotes are malformed
-        return line
-            .split_whitespace()
-            .map(|tok| {
-                if let Some((k, _)) = tok.split_once('=')
-                    && is_secret_param_key(k)
-                {
-                    format!("{k}=***")
-                } else {
-                    tok.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+        return redact_embedded_secrets(line);
     };
     tokens
         .into_iter()
         .map(|tok| {
-            if let Some((k, _)) = tok.split_once('=')
-                && is_secret_param_key(k)
-            {
-                format!("{k}=***")
+            if let Some((k, v)) = tok.split_once('=') {
+                if is_secret_param_key(k) {
+                    format!("{k}=***")
+                } else {
+                    let clean_v = if v.contains('=') {
+                        redact_embedded_secrets(v)
+                    } else {
+                        v.to_string()
+                    };
+                    if clean_v.contains(' ') {
+                        format!("\"{k}={clean_v}\"")
+                    } else {
+                        format!("{k}={clean_v}")
+                    }
+                }
             } else if tok.contains(' ') {
                 format!("\"{tok}\"")
             } else {
@@ -14805,6 +14998,94 @@ pub fn service_allows_peer(
         return true;
     }
     cidrs.iter().any(|c| peer_ip_matches_cidr(peer, c))
+}
+
+pub fn protect_user_credentials(username: &str, fields: &mut BTreeMap<String, String>) {
+    if let Some(raw_pw) = fields.get("password").cloned() {
+        let was_hashed = openros_auth::is_stored_password_hash(&raw_pw);
+        let (stored_hash, verifier_opt) = openros_auth::prepare_user_credentials(username, &raw_pw);
+        fields.insert("password".into(), stored_hash);
+        if let Some(verifier) = verifier_opt {
+            fields.insert("winbox-verifier".into(), verifier);
+        }
+        if was_hashed {
+            if openros_auth::is_crypt_hash(&raw_pw) {
+                fields.insert("ssh-hash".into(), raw_pw);
+            }
+        } else if raw_pw.is_empty() {
+            fields.insert("ssh-hash".into(), String::new());
+        } else {
+            fields.insert(
+                "ssh-hash".into(),
+                openros_auth::hash_linux_sha512_crypt(&raw_pw),
+            );
+        }
+    }
+}
+
+fn system_software_id() -> String {
+    const PERSIST_PATH: &str = "/rw/etc/openros/software-id";
+    if let Ok(saved) = std::fs::read_to_string(PERSIST_PATH) {
+        let trimmed = saved.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let raw = std::fs::read_to_string("/etc/machine-id")
+        .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .unwrap_or_default();
+    let hex: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(8)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let id = if hex.len() == 8 {
+        format!("OROS-{}-{}", &hex[0..4], &hex[4..8])
+    } else {
+        // Fallback: derive a deterministic ID from the first non-loopback NIC MAC, else /dev/urandom
+        let mut seed: Vec<u8> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+            let mut names: Vec<String> = rd
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n != "lo")
+                .collect();
+            names.sort();
+            for n in names {
+                if let Ok(mac) = std::fs::read_to_string(format!("/sys/class/net/{n}/address")) {
+                    let m = mac.trim();
+                    if !m.is_empty() && m != "00:00:00:00:00:00" {
+                        seed.extend_from_slice(m.as_bytes());
+                        break;
+                    }
+                }
+            }
+        }
+        if seed.is_empty() {
+            use std::io::Read;
+            if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+                let mut buf = [0u8; 8];
+                if f.read_exact(&mut buf).is_ok() {
+                    seed.extend_from_slice(&buf);
+                }
+            }
+        }
+        if seed.is_empty() {
+            "OROS-0000-0000".to_string()
+        } else {
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(&seed);
+            format!(
+                "OROS-{:02X}{:02X}-{:02X}{:02X}",
+                digest[0], digest[1], digest[2], digest[3]
+            )
+        }
+    };
+    if id != "OROS-0000-0000" && std::path::Path::new("/rw/etc/openros").is_dir() {
+        let _ = std::fs::write(PERSIST_PATH, format!("{id}\n"));
+    }
+    id
 }
 
 #[cfg(test)]
@@ -15767,5 +16048,312 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn system_license_print_reports_mit_license_and_software_id() {
+        let mut engine = Engine::new(MockBackend::new());
+        let out = engine.execute("/system license print", "admin").unwrap();
+        assert_eq!(out.rows.len(), 1);
+        let row = &out.rows[0];
+        let sid = row.get("software-id").expect("software-id present");
+        assert!(sid.starts_with("OROS-") && sid.len() == 14, "{sid}");
+        assert_eq!(row.get("license").map(String::as_str), Some("MIT License"));
+        assert_eq!(row.get("product").map(String::as_str), Some("OpenROS-Rust"));
+        assert_eq!(
+            row.get("upstream-reference").map(String::as_str),
+            Some("PawanOsman/OpenROS (MIT License)")
+        );
+        assert!(out.text.contains("/usr/share/doc/openros/LICENSE"));
+        assert!(
+            out.text
+                .contains("/usr/share/doc/openros/THIRD_PARTY_NOTICES.md")
+        );
+        let exp = engine.execute("/system license export", "admin").unwrap();
+        assert!(exp.text.contains("MIT License"));
+    }
+
+    #[test]
+    fn user_add_and_set_hash_password_and_store_winbox_verifier_without_plaintext() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute(
+                "/user add name=alice group=full password=AliceSecret!23",
+                "admin",
+            )
+            .unwrap();
+        let rows = engine.backend().list_generic("user");
+        let alice = rows
+            .iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("alice"))
+            .unwrap();
+        let stored_pw = alice.get("password").unwrap();
+        assert!(
+            stored_pw.starts_with("pbkdf2_sha256$"),
+            "expected PBKDF2 hash, got: {stored_pw}"
+        );
+        assert!(!stored_pw.contains("AliceSecret!23"));
+        assert!(openros_auth::verify_password("AliceSecret!23", stored_pw));
+        assert!(
+            alice
+                .get("winbox-verifier")
+                .and_then(|v| openros_auth::winbox_srp::decode_winbox_verifier(v))
+                .is_some()
+        );
+
+        // /user print and /export must omit both password and winbox-verifier
+        let printed = engine.execute("/user print", "admin").unwrap();
+        assert!(!printed.text.contains("pbkdf2_sha256"));
+        assert!(!printed.rows[0].contains_key("password"));
+        assert!(!printed.rows[0].contains_key("winbox-verifier"));
+        let exported = engine.execute("/export", "admin").unwrap();
+        assert!(!exported.text.contains("winbox-verifier"));
+        assert!(!exported.text.contains("AliceSecret!23"));
+
+        // Migrating a legacy plaintext row replaces plaintext with PBKDF2 + verifier
+        let mut legacy = BTreeMap::new();
+        legacy.insert("name".into(), "legacy".into());
+        legacy.insert("group".into(), "read".into());
+        legacy.insert("password".into(), "OldPlain99".into());
+        engine.backend_mut().add_generic("user", legacy).unwrap();
+        assert_eq!(engine.migrate_plaintext_user_passwords(), 1);
+        let legacy_after = engine
+            .backend()
+            .list_generic("user")
+            .into_iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("legacy"))
+            .unwrap();
+        assert!(legacy_after["password"].starts_with("pbkdf2_sha256$"));
+        assert!(openros_auth::verify_password(
+            "OldPlain99",
+            &legacy_after["password"]
+        ));
+        assert!(legacy_after.contains_key("winbox-verifier"));
+    }
+
+    #[test]
+    fn resolve_file_path_confines_absolute_and_traversal_names_to_files_dir() {
+        let tmp_files =
+            std::env::temp_dir().join(format!("openros-path-sandbox-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_files);
+        let mut engine = Engine::new(MockBackend::new());
+        engine.set_files_dir(tmp_files.clone());
+
+        // An absolute dst-path must resolve inside files_dir, not overwrite
+        // the absolute path itself -- `/tool fetch` is reachable with only
+        // `Policy::Write`, so this must never let that actor write outside
+        // the Files sandbox (e.g. onto `/rw/etc/openros/config.json` or an
+        // ssh `authorized_keys` file).
+        let out = engine
+            .execute(
+                "/tool fetch url=http://example.invalid/x dst-path=/rw/etc/openros/allow-shell-escape",
+                "admin",
+            )
+            .unwrap();
+        assert!(
+            out.text.contains(&tmp_files.display().to_string()),
+            "expected the simulated destination to be inside files_dir, got: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("/rw/etc/openros/allow-shell-escape ->"),
+            "dst-path must not resolve to the raw absolute path: {}",
+            out.text
+        );
+
+        // A relative `../` traversal must be confined the same way.
+        let out2 = engine
+            .execute(
+                "/tool fetch url=http://example.invalid/x dst-path=../../../etc/passwd",
+                "admin",
+            )
+            .unwrap();
+        assert!(
+            out2.text.contains(&tmp_files.display().to_string()) && out2.text.contains("passwd"),
+            "expected traversal to resolve inside files_dir, got: {}",
+            out2.text
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_files);
+    }
+
+    #[test]
+    fn scheduled_jobs_run_as_their_real_owner_not_a_blanket_trusted_actor() {
+        // Reachable with only `Policy::Write` via `/system scheduler add` -- not an admin. The
+        // daemon used to run every scheduled job's `on-event` as the fixed actor `"scheduler"`,
+        // which `actor_has_policy` treated as unconditionally trusted for everything, so this
+        // let a Write-only actor schedule `/user add ... group=full` and get a brand new
+        // full-admin account once the job fired, regardless of their own real permissions.
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute(
+                "/user add name=noc group=write password=secret-noc",
+                "admin",
+            )
+            .unwrap();
+
+        // Confirm the premise directly: "noc" cannot create a full-admin user on their own.
+        assert!(
+            engine
+                .execute("/user add name=hacker group=full password=x", "noc")
+                .is_err()
+        );
+
+        // "noc" (Write only) CAN create a scheduler entry -- that's the generic Write gate, not
+        // a new hole -- but its `owner` must be stamped as "noc", never left unset/blank.
+        engine
+            .execute(
+                "/system scheduler add name=evil interval=1s on-event=\"/user add name=hacker group=full password=x\"",
+                "noc",
+            )
+            .unwrap();
+        let job = engine
+            .backend()
+            .list_generic("system/scheduler")
+            .into_iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("evil"))
+            .expect("scheduler entry must exist");
+        assert_eq!(job.get("owner").map(String::as_str), Some("noc"));
+
+        // This is exactly what the daemon's scheduler runner does when the job fires: look up
+        // `owner` and execute `on-event` as that actor, never a blanket-trusted one.
+        let owner = job.get("owner").cloned().unwrap();
+        let fire_result = engine.execute(job.get("on-event").unwrap(), &owner);
+        assert!(
+            fire_result.is_err(),
+            "a Write-only owner's scheduled job must not be able to create a full-admin user"
+        );
+        assert!(
+            !engine
+                .backend()
+                .list_generic("user")
+                .iter()
+                .any(|u| u.get("name").map(String::as_str) == Some("hacker")),
+            "the escalation must not have taken effect"
+        );
+
+        // Editing an existing entry re-stamps `owner` to the editor, so a job already owned by
+        // an admin can't keep running with that admin's permissions after a lower-privilege
+        // actor edits what it does.
+        engine
+            .execute(
+                "/system scheduler add name=legit interval=1s on-event=\"/system identity print\"",
+                "admin",
+            )
+            .unwrap();
+        engine
+            .execute(
+                "/system scheduler set legit on-event=\"/user add name=hacker2 group=full password=x\"",
+                "noc",
+            )
+            .unwrap();
+        let edited = engine
+            .backend()
+            .list_generic("system/scheduler")
+            .into_iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("legit"))
+            .unwrap();
+        assert_eq!(
+            edited.get("owner").map(String::as_str),
+            Some("noc"),
+            "owner must follow the last editor, not stay with the original creator"
+        );
+    }
+
+    #[test]
+    fn traffic_monitor_and_netwatch_stamp_real_owner_and_deny_write_escalation() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute("/user add name=uji-write group=write password=pw", "admin")
+            .unwrap();
+
+        // Even with spoofed owner=admin, add/set must stamp the real actor (`uji-write`).
+        engine
+            .execute(
+                "/tool traffic-monitor add name=t1 interface=ether1 threshold=1 trigger=above owner=admin on-event=\"/user add name=evil-tm group=full password=x\"",
+                "uji-write",
+            )
+            .unwrap();
+        let tm = engine
+            .backend()
+            .list_generic("tool/traffic-monitor")
+            .into_iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("t1"))
+            .unwrap();
+        assert_eq!(tm.get("owner").map(String::as_str), Some("uji-write"));
+        assert!(
+            engine
+                .execute(tm.get("on-event").unwrap(), tm.get("owner").unwrap())
+                .is_err()
+        );
+        assert!(
+            engine
+                .backend()
+                .list_generic("user")
+                .iter()
+                .all(|u| u.get("name").map(String::as_str) != Some("evil-tm"))
+        );
+
+        engine
+            .execute(
+                "/tool netwatch add host=1.1.1.1 owner=admin up-script=\"/user add name=evil-nw group=full password=x\"",
+                "uji-write",
+            )
+            .unwrap();
+        let nw = engine
+            .backend()
+            .list_generic("tool/netwatch")
+            .into_iter()
+            .find(|r| r.get("host").map(String::as_str) == Some("1.1.1.1"))
+            .unwrap();
+        assert_eq!(nw.get("owner").map(String::as_str), Some("uji-write"));
+        assert!(
+            engine
+                .execute(nw.get("up-script").unwrap(), nw.get("owner").unwrap())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn redact_command_secrets_masks_embedded_on_event_passwords() {
+        let cmd = r#"/tool traffic-monitor add name=tes-full-1 interface=ether1 threshold=1 trigger=above on-event="/user add name=tes-lagi group=full password=SANDI_KUAT123""#;
+        let redacted = redact_command_secrets(cmd);
+        assert!(
+            !redacted.contains("SANDI_KUAT123"),
+            "embedded password leaked in redacted log line: {redacted}"
+        );
+        assert!(
+            redacted.contains("password=***"),
+            "expected password=*** in redacted log line: {redacted}"
+        );
+    }
+
+    #[test]
+    fn logged_in_user_cannot_change_own_group() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute("/user add name=Mixradius group=full password=pw", "admin")
+            .unwrap();
+        engine
+            .execute("/user add name=other group=write password=pw2", "Mixradius")
+            .unwrap();
+
+        assert!(
+            engine
+                .execute("/user set Mixradius group=read", "Mixradius")
+                .is_err()
+        );
+        assert!(
+            engine
+                .execute("/user set Mixradius group=write", "Mixradius")
+                .is_err()
+        );
+        // Changing comment on self is allowed, changing another user's group is allowed
+        engine
+            .execute("/user set Mixradius comment=owner", "Mixradius")
+            .unwrap();
+        engine
+            .execute("/user set other group=read", "Mixradius")
+            .unwrap();
     }
 }

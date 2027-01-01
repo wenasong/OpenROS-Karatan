@@ -100,6 +100,7 @@ fn html_esc(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn fmt_bps(bps: u32) -> String {
@@ -860,9 +861,12 @@ fn render_userman_portal_html(identity: &str) -> String {
       </div>
 
       <div id="admin-view" class="hide">
-        <div style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:10px">
-          <button class="btn primary" onclick="reloadUm()">Apply &amp; Reload FreeRADIUS</button>
-          <button class="btn" onclick="logout()">Logout</button>
+        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap">
+          <div id="adm-msg" style="font-size:12px;font-weight:500"></div>
+          <div style="display:flex;gap:8px;margin-left:auto">
+            <button class="btn primary" onclick="reloadUm()">Apply &amp; Reload FreeRADIUS</button>
+            <button class="btn" onclick="logout()">Logout</button>
+          </div>
         </div>
 
         <div id="t-users" class="card">
@@ -871,7 +875,7 @@ fn render_userman_portal_html(identity: &str) -> String {
             <input id="nu-name" class="inp" placeholder="Username" />
             <input id="nu-pass" class="inp" placeholder="Password" />
             <input id="nu-prof" class="inp" placeholder="Profile (optional)" />
-            <button class="btn primary" onclick="addUm('user-manager/user',{{name:v('nu-name'),password:v('nu-pass'),profile:v('nu-prof')}})">Add User</button>
+            <button class="btn primary" onclick="addUm('user-manager/user',{{name:v('nu-name'),password:v('nu-pass'),profile:v('nu-prof')}},['nu-name','nu-pass','nu-prof'])">Add User</button>
           </div>
           <table><thead><tr><th>Username</th><th>Profile</th><th>Shared Users</th><th>Action</th></tr></thead><tbody id="tb-users"></tbody></table>
         </div>
@@ -882,7 +886,7 @@ fn render_userman_portal_html(identity: &str) -> String {
             <input id="np-name" class="inp" placeholder="Name (e.g. paket-10m)" />
             <input id="np-price" class="inp" placeholder="Price" />
             <input id="np-val" class="inp" placeholder="Validity (e.g. 30d)" />
-            <button class="btn primary" onclick="addUm('user-manager/profile',{{name:v('np-name'),price:v('np-price'),validity:v('np-val')}})">Add Profile</button>
+            <button class="btn primary" onclick="addUm('user-manager/profile',{{name:v('np-name'),price:v('np-price'),validity:v('np-val')}},['np-name','np-price','np-val'])">Add Profile</button>
           </div>
           <table><thead><tr><th>Name</th><th>Price</th><th>Validity</th><th>Action</th></tr></thead><tbody id="tb-profiles"></tbody></table>
         </div>
@@ -893,7 +897,7 @@ fn render_userman_portal_html(identity: &str) -> String {
             <input id="nl-name" class="inp" placeholder="Name (e.g. limit-10m)" />
             <input id="nl-rx" class="inp" placeholder="Rate Limit Rx (bps)" />
             <input id="nl-tx" class="inp" placeholder="Rate Limit Tx (bps)" />
-            <button class="btn primary" onclick="addUm('user-manager/limitation',{{name:v('nl-name'),'rate-limit-rx':v('nl-rx'),'rate-limit-tx':v('nl-tx')}})">Add Limitation</button>
+            <button class="btn primary" onclick="addUm('user-manager/limitation',{{name:v('nl-name'),'rate-limit-rx':v('nl-rx'),'rate-limit-tx':v('nl-tx')}},['nl-name','nl-rx','nl-tx'])">Add Limitation</button>
           </div>
           <table><thead><tr><th>Name</th><th>Rx Limit</th><th>Tx Limit</th><th>Action</th></tr></thead><tbody id="tb-limitations"></tbody></table>
         </div>
@@ -904,7 +908,7 @@ fn render_userman_portal_html(identity: &str) -> String {
             <input id="nr-name" class="inp" placeholder="Name" />
             <input id="nr-addr" class="inp" placeholder="IP Address (127.0.0.1)" />
             <input id="nr-sec" class="inp" placeholder="Shared Secret" />
-            <button class="btn primary" onclick="addUm('user-manager/router',{{name:v('nr-name'),address:v('nr-addr'),'shared-secret':v('nr-sec')}})">Add Router</button>
+            <button class="btn primary" onclick="addUm('user-manager/router',{{name:v('nr-name'),address:v('nr-addr'),'shared-secret':v('nr-sec')}},['nr-name','nr-addr','nr-sec'])">Add Router</button>
           </div>
           <table><thead><tr><th>Name</th><th>Address</th><th>Shared Secret</th><th>Action</th></tr></thead><tbody id="tb-routers"></tbody></table>
         </div>
@@ -913,7 +917,6 @@ fn render_userman_portal_html(identity: &str) -> String {
           <div class="gtitle">Live RADIUS Sessions</div>
           <pre id="sess-pre" style="background:var(--bg-subtle);border:1px solid var(--border);padding:10px;border-radius:6px;overflow:auto;font-family:var(--mono);font-size:12px"></pre>
         </div>
-        <div id="adm-msg" style="font-size:12px;margin-top:8px"></div>
       </div>
     </main>
   </div>
@@ -921,6 +924,14 @@ fn render_userman_portal_html(identity: &str) -> String {
 <script>
 let mode='admin', authHdr='';
 const v = id => (document.getElementById(id).value||'').trim();
+function esc(s){{
+  return String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+}}
+function setMsg(text,isErr){{
+  const el=document.getElementById('adm-msg');
+  el.style.color=isErr?'var(--danger)':'var(--success)';
+  el.textContent=text||'';
+}}
 function setMode(m){{
   mode=m;
   document.getElementById('m-admin').classList.toggle('active',m==='admin');
@@ -942,7 +953,7 @@ async function doLogin(){{
       if(!r.ok) throw new Error(d.error||'Login failed');
       document.getElementById('login-view').classList.add('hide');
       document.getElementById('cust-view').classList.remove('hide');
-      document.getElementById('cust-body').innerHTML = `<p><b>Username:</b> ${{d.username}}</p><p><b>Profile:</b> ${{d.profile}}</p><p><b>Shared Users:</b> ${{d.shared_users}}</p><p><b>Comment:</b> ${{d.comment||'-'}}</p>`;
+      document.getElementById('cust-body').innerHTML = `<p><b>Username:</b> ${{esc(d.username)}}</p><p><b>Profile:</b> ${{esc(d.profile)}}</p><p><b>Shared Users:</b> ${{esc(d.shared_users)}}</p><p><b>Comment:</b> ${{esc(d.comment||'-')}}</p>`;
     }}else{{
       // [P-15] UTF-8 encode credentials before Base64 so non-ASCII passwords authenticate
       const utf8 = new TextEncoder().encode(u+':'+p);
@@ -963,17 +974,22 @@ function showTab(t){{
     document.getElementById('sb-'+x).classList.toggle('active',x===t);
   }});
 }}
-async function addUm(table,data){{
-  try{{ await api('PUT','/rest/generic/'+table,data); await refreshAll(); document.getElementById('adm-msg').innerHTML='<span style="color:var(--success)">Saved &amp; synced to FreeRADIUS.</span>'; }}
-  catch(e){{ document.getElementById('adm-msg').innerHTML='<span style="color:var(--danger)">'+e.message+'</span>'; }}
+async function addUm(table,data,clearIds){{
+  if(!data || !data.name){{ setMsg('Name / Username wajib diisi.',true); return; }}
+  try{{
+    await api('PUT','/rest/generic/'+table,data);
+    (clearIds||[]).forEach(id=>{{ const el=document.getElementById(id); if(el) el.value=''; }});
+    await refreshAll();
+    setMsg('Saved & synced to FreeRADIUS.',false);
+  }}catch(e){{ setMsg(e.message,true); }}
 }}
 async function delUm(table,id){{
-  try{{ await api('DELETE','/rest/generic/'+table+'/'+encodeURIComponent(id)); await refreshAll(); }}
-  catch(e){{ document.getElementById('adm-msg').innerHTML='<span style="color:var(--danger)">'+e.message+'</span>'; }}
+  try{{ await api('DELETE','/rest/generic/'+table+'/'+encodeURIComponent(id)); await refreshAll(); setMsg('Removed entry.',false); }}
+  catch(e){{ setMsg(e.message,true); }}
 }}
 async function reloadUm(){{
-  try{{ const r=await api('POST','/rest/user-manager/action',{{action:'reload'}}); document.getElementById('adm-msg').innerHTML='<span style="color:var(--success)">'+(r.message||'Reloaded')+'</span>'; }}
-  catch(e){{ document.getElementById('adm-msg').innerHTML='<span style="color:var(--danger)">'+e.message+'</span>'; }}
+  try{{ const r=await api('POST','/rest/user-manager/reload',{{}}); setMsg(r.message||'Reloaded',false); }}
+  catch(e){{ setMsg(e.message,true); }}
 }}
 async function refreshAll(){{
   const [users,profs,lims,rtrs,st] = await Promise.all([
@@ -983,10 +999,10 @@ async function refreshAll(){{
     api('GET','/rest/generic/user-manager/router'),
     api('GET','/rest/user-manager/status')
   ]);
-  document.getElementById('tb-users').innerHTML = (users||[]).map(r=>`<tr><td><b>${{r.name||''}}</b></td><td>${{r.profile||'-'}}</td><td>${{r['shared-users']||'1'}}</td><td><button class="btn" onclick="delUm('user-manager/user','${{r['.id']}}')">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No users yet.</td></tr>';
-  document.getElementById('tb-profiles').innerHTML = (profs||[]).map(r=>`<tr><td><b>${{r.name||''}}</b></td><td>${{r.price||'0'}}</td><td>${{r.validity||'-'}}</td><td><button class="btn" onclick="delUm('user-manager/profile','${{r['.id']}}')">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No profiles yet.</td></tr>';
-  document.getElementById('tb-limitations').innerHTML = (lims||[]).map(r=>`<tr><td><b>${{r.name||''}}</b></td><td>${{r['rate-limit-rx']||'-'}}</td><td>${{r['rate-limit-tx']||'-'}}</td><td><button class="btn" onclick="delUm('user-manager/limitation','${{r['.id']}}')">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No limitations yet.</td></tr>';
-  document.getElementById('tb-routers').innerHTML = (rtrs||[]).map(r=>`<tr><td><b>${{r.name||''}}</b></td><td>${{r.address||''}}</td><td><code>${{r['shared-secret']||''}}</code></td><td><button class="btn" onclick="delUm('user-manager/router','${{r['.id']}}')">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No routers yet.</td></tr>';
+  document.getElementById('tb-users').innerHTML = (users||[]).map(r=>`<tr><td><b>${{esc(r.name||'')}}</b></td><td>${{esc(r.profile||'-')}}</td><td>${{esc(r['shared-users']||'1')}}</td><td><button class="btn" data-table="user-manager/user" data-id="${{esc(r['.id']||'')}}" onclick="delUm(this.dataset.table,this.dataset.id)">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No users yet.</td></tr>';
+  document.getElementById('tb-profiles').innerHTML = (profs||[]).map(r=>`<tr><td><b>${{esc(r.name||'')}}</b></td><td>${{esc(r.price||'0')}}</td><td>${{esc(r.validity||'-')}}</td><td><button class="btn" data-table="user-manager/profile" data-id="${{esc(r['.id']||'')}}" onclick="delUm(this.dataset.table,this.dataset.id)">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No profiles yet.</td></tr>';
+  document.getElementById('tb-limitations').innerHTML = (lims||[]).map(r=>`<tr><td><b>${{esc(r.name||'')}}</b></td><td>${{esc(r['rate-limit-rx']||'-')}}</td><td>${{esc(r['rate-limit-tx']||'-')}}</td><td><button class="btn" data-table="user-manager/limitation" data-id="${{esc(r['.id']||'')}}" onclick="delUm(this.dataset.table,this.dataset.id)">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No limitations yet.</td></tr>';
+  document.getElementById('tb-routers').innerHTML = (rtrs||[]).map(r=>`<tr><td><b>${{esc(r.name||'')}}</b></td><td>${{esc(r.address||'')}}</td><td><code>${{esc(r['shared-secret']||'')}}</code></td><td><button class="btn" data-table="user-manager/router" data-id="${{esc(r['.id']||'')}}" onclick="delUm(this.dataset.table,this.dataset.id)">Remove</button></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--text-muted)">No routers yet.</td></tr>';
   document.getElementById('sess-pre').textContent = (st && (st.radwho_text || JSON.stringify(st,null,2))) || 'No active sessions.';
 }}
 </script>

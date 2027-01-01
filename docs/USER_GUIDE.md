@@ -40,9 +40,9 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 
 ### Instalasi Cloud Image (`.qcow2` + Cloud-Init — Proxmox VE / IDVE / KVM)
 
-OpenROS-Rust menyediakan image cloud siap pakai (`openros-rust-0.8.1-x86_64.qcow2`, Hybrid BIOS + UEFI, dilengkapi **QEMU Guest Agent** dan auto-resize partisi `/rw`):
+OpenROS-Rust menyediakan image cloud siap pakai (`openros-rust-0.8.5-x86_64.qcow2`, Hybrid BIOS + UEFI, dilengkapi **QEMU Guest Agent** dan auto-resize partisi `/rw`):
 
-1. Unduh `openros-rust-0.8.1-x86_64.qcow2` dari halaman [GitHub Releases](https://github.com/dionipe/OpenROS-Rust/releases/latest) dan impor sebagai disk VM di **Proxmox VE**, **IDVE**, **KVM/QEMU**, atau **OpenStack**.
+1. Unduh `openros-rust-0.8.5-x86_64.qcow2` dari halaman [GitHub Releases](https://github.com/dionipe/OpenROS-Rust/releases/latest) dan impor sebagai disk VM di **Proxmox VE**, **IDVE**, **KVM/QEMU**, atau **OpenStack**.
 2. Pasang drive **Cloud-Init (`cidata` / `config-2`)** dan atur hostname, user, password, SSH public key, serta konfigurasi IP statis / DHCP (mendukung Cloud-Init v1 maupun Netplan v2). Jika tidak ada konfigurasi IP, DHCP Client otomatis aktif di `ether1`.
 3. Boot VM — akses SSH (menggunakan password maupun SSH key) dan WebFig langsung aktif sesuai parameter Cloud-Init.
 4. **Catatan Login WinBox 4 pada Cloud-Init (`$6$` hash)**:
@@ -284,7 +284,7 @@ Profil M.2 yang disimpan (`persist=yes` atau `action=save`) otomatis dijalankan 
 /system package update install
 
 # Upgrade offline: upload .orospkg via SCP/SFTP ke /files/ (atau WinBox/WebFig Files)
-# scp openros-rust-0.8.1-x86_64.orospkg admin@<IP-ROUTER>:/files/
+# scp openros-rust-0.8.5-x86_64.orospkg admin@<IP-ROUTER>:/files/
 /system package upgrade
 /system reboot
 
@@ -373,7 +373,14 @@ curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/j
 
 ---
 
-## 11. Security Hardening, Adaptive Memory, RoMON, Embedded SBOM, CVE / CISA KEV & Portal Web (v0.8.1)
+## 11. Security Hardening, Adaptive Memory, RoMON, Embedded SBOM, CVE / CISA KEV & Portal Web (v0.8.10)
+
+- **Live Package Update Progress & Cancel (`v0.8.10`)**: Progres unduhan paket secara real-time (`Content-Length`, persentase, kecepatan `MiB/s`, verifikasi SHA-256) beserta tombol **Cancel** (`Ctrl+C`) pada CLI/SSH/PTY, WinBox 4 (`[24, 24]`), dan WebFig (`System → Packages → Check For Updates`, `/rest/system/package/update/{status,action}`).
+
+- **Security Hardening `v0.8.2`–`v0.8.9` ([SECURITY.md](../SECURITY.md))**:
+  - **Tanpa Password Plaintext di Disk (`v0.8.2`, `v0.8.6`)**: Penyimpanan hash `pbkdf2_sha256$...` + `winbox-verifier` EC-SRP5 + `ssh-hash` (`$6$` terpisah untuk Dropbear SSH), validasi struktur hash ketat (PR #20), serta `/system/license` MIT dengan `software-id` persisten.
+  - **Proteksi XSS/CRLF, Sandbox & Redaksi Rahasia (`v0.8.3`–`v0.8.5`, `v0.8.8`)**: Escaping XSS & header keamanan di `/userman`/WebFig/Hotspot (PR #18), sandbox `resolve_file_path` ke `files_dir` (PR #19) & `resolve_root_dir` kontainer (PR #22), redaksi field rahasia di REST `GET` (PR #21) & ROSAPI, larangan mutasi via HTTP `GET` (`405 Method Not Allowed`), serta gerbang `Policy::Policy` untuk konfigurasi mentah & kontainer.
+  - **Lockdown Event Script, Console Login & SSH Host Keys Persisten (`v0.8.5`, `v0.8.7`, `v0.8.9`)**: Eksekusi `scheduler` (PR #23), `traffic-monitor`, dan `netwatch` ketat sebagai `owner` asli dengan pemblokiran mutasi `/user` dari event script + masker rahasia di `/log` + larangan self-group downgrade, kewajiban login konsol fisik/serial (`openrosd cli --login`), dan persistensi SSH host keys Dropbear di `/rw/etc/dropbear` (PR #27, oleh @idpanyoet).
 
 - **MIT License Notices & `rustls-pemfile` Removal (`v0.8.1`)**: Menambahkan `LICENSE` dan `THIRD_PARTY_NOTICES.md` (atribusi MIT `PawanOsman/OpenROS`, **Issue [#16](https://github.com/dionipe/OpenROS-Rust/issues/16)**) yang ikut dibundel ke `/usr/share/doc/openros/` pada setiap image rilis, serta menghapus dependency unmaintained `rustls-pemfile` (`RUSTSEC-2025-0134`) dengan migrasi ke `rustls::pki_types::pem::PemObject` (**PR [#15](https://github.com/dionipe/OpenROS-Rust/pull/15)**, oleh @AASHS25).
 
@@ -465,13 +472,13 @@ Untuk panduan instalasi FTLC, referensi lengkap CLI/flag, integrasi CI, tabel be
 
 ---
 
-## 13. Image Khusus Lenovo ThinkCentre M90n-1 Nano IoT (ISO & USB Installer — `0.8.1-WO-next-20261229`)
+## 13. Image Khusus Lenovo ThinkCentre M90n-1 Nano IoT (ISO & USB Installer — `0.8.10-WO-next-20261229`)
 
-Tersedia profil build bare-metal khusus **Lenovo ThinkCentre M90n-1 Nano IoT** (Whiskey Lake-U fanless) melalui `bash image/build-m90n-iot.sh` dengan penomoran rilis **`<upstream>-WO-<kernel>`** (default: **`0.8.1-WO-next-20261229`**) yang menghasilkan Hybrid BIOS/UEFI **ISO** (`openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64.iso`), image **Direct-Flash USB** GPT UEFI (`-usb.img` / `-usb.img.xz`), dan paket upgrade **`.orospkg`**:
+Tersedia profil build bare-metal khusus **Lenovo ThinkCentre M90n-1 Nano IoT** (Whiskey Lake-U fanless) melalui `bash image/build-m90n-iot.sh` dengan penomoran rilis **`<upstream>-WO-<kernel>`** (build terbaru menghasilkan **`0.8.10-WO-next-20261229`**; rilis terpublikasi terakhir: `v0.8.1-WO-next-20261229`) yang menghasilkan Hybrid BIOS/UEFI **ISO**, image **Direct-Flash USB** GPT UEFI (`-usb.img` / `-usb.img.xz`), dan paket upgrade **`.orospkg`**:
 
 - **Kernel Linux `7.4.0-next-20261229-openros-m90n-iot` (`linux-next`) monolitik (`CONFIG_MODULES=n`)**: diunduh otomatis dari snapshot `git.kernel.org` (`linux-next-next-20261229.tar.gz`; dapat di-override dengan `KERNEL_VERSION=<X.Y.Z>` untuk rilis numerik `cdn.kernel.org`), mencakup driver built-in Intel I219-LM (`e1000e`), Realtek RTL8111H + RTL8125B (`r8169` + firmware `rtl_nic`), SE30 IO Box 2× RTL8153B (`r8152`), M.2 NVMe (`nvme` + `nvme_hwmon`), USB 3.2 UAS, dual RS-232 (`ttyS0`/`ttyS1`), UEFI GOP, sensor termal fanless (`coretemp`, `int340x_thermal`), I2C/SMBus (`CONFIG_I2C_CHARDEV=y`, `CONFIG_I2C_SMBUS=y`, `i2c_i801`), modem 4G/5G WWAN (`EM7430`, `DW5821e`, PCIe MHI/IOSM/T7XX), Intel TCO watchdog, TPM 2.0, dan akselerasi kripto AES-NI/AVX2.
 - **Installer NVMe Interaktif (`/sbin/openros-m90n-install`)**: memilih SSD M.2 internal (`/dev/nvme0n1` / `/dev/nvme1n1`) sambil melindungi flashdisk USB aktif dari penimpaan.
-- Lihat panduan lengkap BIOS/UEFI, cara flash USB (`dd`/Rufus/BalenaEtcher), checksum rilis `0.8.1-WO-next-20261229`, dan instalasi NVMe di **[docs/LENOVO_M90N_IOT.md](LENOVO_M90N_IOT.md)**.
+- Lihat panduan lengkap BIOS/UEFI, cara flash USB (`dd`/Rufus/BalenaEtcher), checksum rilis terverifikasi, dan instalasi NVMe di **[docs/LENOVO_M90N_IOT.md](LENOVO_M90N_IOT.md)**.
 
 ---
 

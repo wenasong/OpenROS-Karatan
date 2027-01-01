@@ -110,10 +110,10 @@ You can also run the installer manually at any time from a live boot shell or CL
 
 ---
 
-## Rebuilding the Custom M90n-1 IoT Image (`0.8.1-WO-next-20261229`)
+## Rebuilding the Custom M90n-1 IoT Image (`0.8.10-WO-next-20261229`)
 
 ```bash
-# Full build (static musl openrosd v0.8.1 + FTLC native helpers + monolithic Linux 7.4.0-next-20261229 kernel + ISO + USB .img/.img.xz + .orospkg)
+# Full build (static musl openrosd v0.8.10 + FTLC native helpers + monolithic Linux 7.4.0-next-20261229 kernel + ISO + USB .img/.img.xz + .orospkg)
 bash image/build-m90n-iot.sh
 
 # Fast rebuild skipping Rust recompile (reuses cached kernel)
@@ -126,9 +126,9 @@ FORCE_KERNEL_REBUILD=1 bash image/build-m90n-iot.sh
 KERNEL_VERSION=7.3.1 bash image/build-m90n-iot.sh
 ```
 
-Release artifacts follow **`<upstream>-<RELEASE_SUFFIX>-<KERNEL_VERSION>`** (default `RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.1-WO-next-20261229`**, monolithic kernel `7.4.0-next-20261229-openros-m90n-iot`). By default `image/build-m90n-iot.sh` fetches `https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz` into `$CACHE/linux-next-20261229`; numeric `KERNEL_VERSION=X.Y.Z` overrides automatically fetch from `https://cdn.kernel.org/pub/linux/kernel/v<major>.x/linux-<ver>.tar.xz`.
+Fresh builds follow **`<upstream>-<RELEASE_SUFFIX>-<KERNEL_VERSION>`** (default `Cargo.toml` `0.8.10`, `RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.10-WO-next-20261229`**, monolithic kernel `7.4.0-next-20261229-openros-m90n-iot`, including `v0.8.5` console login `openrosd cli --login` and PR #27 persistent Dropbear SSH host keys under `/rw/etc/dropbear`). By default `image/build-m90n-iot.sh` fetches `https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz` into `$CACHE/linux-next-20261229`; numeric `KERNEL_VERSION=X.Y.Z` overrides automatically fetch from `https://cdn.kernel.org/pub/linux/kernel/v<major>.x/linux-<ver>.tar.xz`.
 
-Verified `0.8.1-WO-next-20261229` outputs under `build/` (checksums in `build/SHA256SUMS.m90n-iot`):
+Latest published & verified release outputs (**`v0.8.1-WO-next-20261229`**, checksums in `build/SHA256SUMS.m90n-iot`):
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |

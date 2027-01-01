@@ -1186,14 +1186,15 @@ fn upsert_cloud_user(
         patch.insert("group".into(), "full".into());
         patch.insert("disabled".into(), "no".into());
         if let Some(pw) = password.filter(|s| !s.is_empty()) {
-            // Never downgrade an already-unlocked plaintext password back to a one-way `$6$` crypt hash
-            // when Cloud-Init re-runs for the same underlying password.
+            // Preserve an existing PBKDF2 hash / winbox-verifier if Cloud-Init re-runs with
+            // the same underlying `$6$` hash (do not erase the unlocked EC-SRP5 verifier).
             let cur_pw = row.get("password").map(String::as_str).unwrap_or("");
             let already_unlocked_same = openros_auth::is_crypt_hash(pw)
                 && !cur_pw.is_empty()
-                && !openros_auth::is_crypt_hash(cur_pw)
+                && !openros_auth::is_stored_password_hash(cur_pw)
                 && openros_auth::verify_password(cur_pw, pw);
-            if !already_unlocked_same {
+            let same_crypt = cur_pw == pw && row.contains_key("winbox-verifier");
+            if !already_unlocked_same && !same_crypt {
                 patch.insert("password".into(), pw.to_string());
             }
         }

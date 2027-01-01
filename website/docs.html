@@ -371,7 +371,7 @@
           </svg>
           <span class="brand-wordmark">OpenROS<span>-Rust</span></span>
         </a>
-        <span class="doc-badge">Docs v0.8.1</span>
+        <span class="doc-badge">Docs v0.8.5</span>
       </div>
       <nav class="nav-links" aria-label="Navigasi utama">
         <a href="index.html">Beranda</a>
@@ -474,7 +474,7 @@
         <h2>Instalasi ISO &amp; Disk (BIOS / UEFI)</h2>
         <p>
           Unduh file ISO dari halaman <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
-          (mis. <code>openros-rust-0.8.1-x86_64.iso</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
+          (mis. <code>openros-rust-0.8.5-x86_64.iso</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
           OpenROS-Rust mendukung boot <strong>Legacy BIOS (ISOLINUX)</strong> maupun <strong>UEFI (GRUB2)</strong>.
         </p>
 
@@ -503,10 +503,10 @@
         <h3 id="cloud-init">Instalasi Cloud Image (.qcow2 &amp; Cloud-Init — Proxmox VE / IDVE / KVM)</h3>
         <p>
           Untuk deployment cepat di hypervisor (<strong>Proxmox VE</strong>, <strong>IDVE</strong>, <strong>KVM/QEMU</strong>, atau <strong>OpenStack</strong>),
-          unduh image cloud <code>openros-rust-0.8.1-x86_64.qcow2</code> (Hybrid BIOS + UEFI, dilengkapi <strong>QEMU Guest Agent</strong>, auto-resize partisi <code>/rw</code>, dan <strong>Native Cloud-Init</strong> tanpa Python).
+          unduh image cloud <code>openros-rust-0.8.5-x86_64.qcow2</code> (Hybrid BIOS + UEFI, dilengkapi <strong>QEMU Guest Agent</strong>, auto-resize partisi <code>/rw</code>, dan <strong>Native Cloud-Init</strong> tanpa Python).
         </p>
         <ol>
-          <li>Impor file <code>openros-rust-0.8.1-x86_64.qcow2</code> sebagai disk VM dan tambahkan drive <strong>Cloud-Init (<code>cidata</code> / <code>config-2</code>)</strong>.</li>
+          <li>Impor file <code>openros-rust-0.8.5-x86_64.qcow2</code> sebagai disk VM dan tambahkan drive <strong>Cloud-Init (<code>cidata</code> / <code>config-2</code>)</strong>.</li>
           <li>Atur <strong>hostname</strong>, <strong>user</strong>, <strong>password</strong>, <strong>SSH public key</strong> (mendukung key satu baris maupun multi-baris), serta <strong>IP statis / gateway / DNS</strong> (Cloud-Init v1 maupun Netplan v2). Jika IP tidak diset, DHCP Client aktif otomatis pada <code>ether1</code>.</li>
           <li>Boot VM — akses <strong>SSH</strong> (password maupun SSH key) dan <strong>WebFig</strong> langsung siap digunakan.</li>
         </ol>
@@ -923,7 +923,7 @@
         </ul>
         <div class="code-wrap">
           <div class="code-hdr"><span>SCP dari Host</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
-          <pre><code>scp openros-rust-0.8.1-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
+          <pre><code>scp openros-rust-0.8.5-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
         </div>
       </section>
 
@@ -1037,15 +1037,15 @@
         <p>
           Mulai <strong>v0.4.11</strong>, setiap image OpenROS-Rust menanamkan <strong>CycloneDX 1.5 SBOM</strong> (<code>/etc/openros/sbom.json</code>) yang memetakan seluruh <strong>Rust crates</strong> (<code>Cargo.lock</code>), <strong>daemon &amp; shared library sistem</strong> (<code>openssl</code>, <code>curl</code>, <code>glibc</code>, <code>dropbear</code>, <code>bird3</code>, <code>frr</code>, <code>accel-ppp</code>, <code>strongswan</code>, <code>nftables</code>, dll.), serta <strong>Linux 7.3 LTS Kernel</strong>.
         </p>
-        <h3>Adaptive Memory, Firewall Resilience, SFP DDM &amp; WebFig Fixes (v0.7.21–v0.8.1)</h3>
+        <h3>Adaptive Memory, Firewall Resilience, SFP DDM &amp; WebFig Fixes (v0.7.21–v0.8.5)</h3>
         <ul>
-          <li><strong>Adaptive Memory &amp; OOM Protection (v0.8.1)</strong>: Tier <code>conntrack</code> khusus RAM 128 MB (<code>&le; 192 MiB &rarr; 16.384</code> entri, <code>hashsize</code> <code>[4.096 .. 1.048.576]</code>), <code>tmpfs</code> adaptif berbasis persen <code>MemTotal</code> (<code>/run</code>, <code>/tmp</code>, <code>/mnt/overlay</code>, fallback <code>/rw</code>), perluasan <code>zram</code> swap hingga <code>&lt; 512 MiB</code> RAM + <code>vm.swappiness=60</code>, proteksi <code>oom_score_adj</code> (<code>openrosd</code>/<code>dropbear</code> <code>-500</code>, <code>BIRD 3</code>/<code>FRR</code>/<code>charon</code> <code>-200</code>), serta peringatan dini <code>system,warning</code> ke <code>/log</code> bila <code>MemAvailable &lt; max(16 MiB, 10% RAM)</code>.</li>
+          <li><strong>Adaptive Memory &amp; OOM Protection (v0.8.5)</strong>: Tier <code>conntrack</code> khusus RAM 128 MB (<code>&le; 192 MiB &rarr; 16.384</code> entri, <code>hashsize</code> <code>[4.096 .. 1.048.576]</code>), <code>tmpfs</code> adaptif berbasis persen <code>MemTotal</code> (<code>/run</code>, <code>/tmp</code>, <code>/mnt/overlay</code>, fallback <code>/rw</code>), perluasan <code>zram</code> swap hingga <code>&lt; 512 MiB</code> RAM + <code>vm.swappiness=60</code>, proteksi <code>oom_score_adj</code> (<code>openrosd</code>/<code>dropbear</code> <code>-500</code>, <code>BIRD 3</code>/<code>FRR</code>/<code>charon</code> <code>-200</code>), serta peringatan dini <code>system,warning</code> ke <code>/log</code> bila <code>MemAvailable &lt; max(16 MiB, 10% RAM)</code>.</li>
           <li><strong>SFP/SFP+/SFP28 DDM Diagnostics (v0.7.23 — PR #13, @AASHS25)</strong>: Perintah <code>/interface ethernet monitor</code> menampilkan seluruh field <code>sfp-*</code> (identitas, vendor, panjang link, suhu, tegangan, bias Tx, daya Tx/Rx dBm, <code>sfp-rx-loss</code>, <code>sfp-tx-fault</code>, <code>eeprom-checksum</code>) via <code>ethtool</code> generic-netlink murni safe Rust (SFF-8472, <code>CONFIG_ETHTOOL_NETLINK=y</code>).</li>
           <li><strong>WebFig UI Fixes (v0.7.22 — PR #12, @idpanyoet)</strong>: Menghilangkan kedipan login saat sesi tersimpan aktif, memperbaiki kolom tabel <code>Interfaces</code> saat dicentang/urut/filter, dan menyinkronkan checkbox select-all header.</li>
           <li><strong>Firewall Boot Resilience (v0.7.21 — Issue #9)</strong>: Migrasi otomatis <code>place-before</code> lama saat load config/backup (IPv4 &amp; IPv6), penerapan ruleset resilient agar 1 aturan invalid tidak mematikan seluruh firewall, dan logging seluruh error/warning ke <code>stderr</code> &amp; <code>/log</code>.</li>
           <li><strong>Clippy Cleanup (PR #14, @AASHS25)</strong>: Menggunakan <code>tick.is_multiple_of(8)</code> pada loop daemon.</li>
         </ul>
-        <h3>Security &amp; Stability Hardening + RoMON (v0.6.0–v0.8.1)</h3>
+        <h3>Security &amp; Stability Hardening + RoMON (v0.6.0–v0.8.5)</h3>
         <ul>
           <li><strong>100% Audit Remediation (253 / 253)</strong>: Seluruh 8 Critical, 127 High, dan 118 Medium telah diselesaikan (termasuk PR #6 boot 128 MB RAM, PR #8 Hotspot <code>table inet openros_hotspot</code> &amp; <code>CONFIG_NFT_FIB_*</code>, dan PR #11 kompatibilitas aplikasi MikroTik Android).</li>
           <li><strong>RBAC &amp; Management Plane</strong>: Penegakan <code>Policy::Write</code>/<code>Policy::Policy</code> terpusat di CLI/SSH, WinBox 4, WebFig/REST, dan RouterOS API; penyamaran otomatis password/secret/PSK pada <code>/log</code>; <code>config.json</code> mode <code>0600</code>; manajemen listener dinamis <code>/ip service</code> (<code>winbox</code>, <code>www</code>, <code>www-ssl</code>, <code>api</code>, <code>api-ssl</code>, <code>ssh</code>) dengan filter CIDR <code>address=</code> di semua protokol; serta verifikasi SHA-256 murni Rust saat mengunduh paket <code>.orospkg</code>.</li>

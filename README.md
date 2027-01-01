@@ -2,19 +2,21 @@
 
 # OpenROS-Karatan
 
-[![Fork Release](https://img.shields.io/badge/Release-v0.8.1--WO--next--20261229-F27A35?style=for-the-badge)](https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229)
-[![Upstream Sync](https://img.shields.io/badge/Upstream-v0.8.1-2E7D32?style=for-the-badge)](https://github.com/dionipe/OpenROS-Rust/releases/tag/v0.8.1)
+[![Fork Release](https://img.shields.io/badge/Latest%20Release-v0.8.1--WO--next--20261229-F27A35?style=for-the-badge)](https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229)
+[![Upstream Sync](https://img.shields.io/badge/Upstream-v0.8.10-2E7D32?style=for-the-badge)](https://github.com/dionipe/OpenROS-Rust/releases/latest)
 [![Kernel](https://img.shields.io/badge/Kernel-Linux%20next--20261229%20(7.4.0)-1565C0?style=for-the-badge)](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tag/?h=next-20261229)
 [![Website](https://img.shields.io/badge/Upstream%20Website-dionipe.github.io%2FOpenROS--Rust-546E7A?style=for-the-badge)](https://dionipe.github.io/OpenROS-Rust)
 [![Documentation](https://img.shields.io/badge/Upstream%20Docs-docs.html-1F1917?style=for-the-badge)](https://dionipe.github.io/OpenROS-Rust/docs.html)
 
-**OpenROS-Karatan** is a hardware-focused fork of **[`dionipe/OpenROS-Rust`](https://github.com/dionipe/OpenROS-Rust)** (synced to upstream **`v0.8.1`**) written in memory-safe **Rust** (`#![forbid(unsafe_code)]`) targeting **Linux `next-20261229` (`7.4.0-next-20261229`)**. It adds **FTLC `0.5.10`** default static native helpers, **pure-Rust I2C/SMBus tooling & M.2 WWAN slot power control**, **4G/5G cellular WWAN modem support** (`Sierra Wireless EM7430`, `Dell DW5821e`, 5G PCIe MHI/USB), and a dedicated bare-metal **Lenovo ThinkCentre M90n-1 Nano IoT** profile while preserving full RouterOS-compatible UX, WinBox 4, WebFig/REST, and upstream MIT attribution ([LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+**OpenROS-Karatan** is a hardware-focused fork of **[`dionipe/OpenROS-Rust`](https://github.com/dionipe/OpenROS-Rust)** (synced to upstream **`v0.8.10`**, `01b3667`) written in memory-safe **Rust** (`#![forbid(unsafe_code)]`) targeting **Linux `next-20261229` (`7.4.0-next-20261229`)**. It adds **FTLC `0.5.10`** default static native helpers, **pure-Rust I2C/SMBus tooling & M.2 WWAN slot power control**, **4G/5G cellular WWAN modem support** (`Sierra Wireless EM7430`, `Dell DW5821e`, 5G PCIe MHI/USB), and a dedicated bare-metal **Lenovo ThinkCentre M90n-1 Nano IoT** profile while preserving full RouterOS-compatible UX, WinBox 4, WebFig/REST, upstream security hardening ([SECURITY.md](SECURITY.md)), and MIT attribution ([LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 > **Quick Links**
 > - **OpenROS-Karatan Releases (`-WO-[KERNEL]` ISO / USB IMG / `.orospkg`)**: https://github.com/wenasong/OpenROS-Karatan/releases/latest
 > - **Lenovo ThinkCentre M90n-1 Nano IoT Guide**: [docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md)
 > - **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
 > - **User Guide (Markdown)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+> - **Security Policy**: [SECURITY.md](SECURITY.md)
+> - **OpenROS Desk (Upstream Pure-Rust GUI Client)**: https://github.com/dionipe/OpenROS-Desk
 > - **Upstream Project & Website**: https://github.com/dionipe/OpenROS-Rust / https://dionipe.github.io/OpenROS-Rust
 
 ## Goals
@@ -25,9 +27,9 @@
 
 ---
 
-## Fork Changes vs Upstream (`dionipe/OpenROS-Rust` `v0.8.1`)
+## Fork Changes vs Upstream (`dionipe/OpenROS-Rust` `v0.8.10`)
 
-All OpenROS-Karatan additions sit cleanly on top of upstream **`v0.8.1`** (`28ffebd`) across 3 focused feature commits while keeping `[workspace.lints.rust] unsafe_code = "forbid"` intact across all 18 Rust workspace crates:
+All OpenROS-Karatan additions sit cleanly alongside upstream **`v0.8.10`** (`01b3667`) while keeping `[workspace.lints.rust] unsafe_code = "forbid"` intact across all 18 Rust workspace crates:
 
 ### A. FTLC `0.5.10` Default Native Helpers & Benchmarks (`1b083ca`)
 
@@ -49,7 +51,7 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 ### B. Pure-Rust Linux I2C/SMBus Tooling & M.2 WWAN Slot Power Control (`187a3d6`)
 
 - **Pure-Rust `i2cdev 0.6` (`crates/openros-sys/src/i2c.rs`)**: Zero `unsafe` in the workspace (`#![forbid(unsafe_code)]`), providing `i2cdetect`/`i2cget`/`i2cset`/`i2cdump` equivalents plus M.2 GPIO expander power control via `/system i2c print|scan|get|set|dump|m2-power`.
-- **RBAC & REST**: Action-aware RBAC keeps `print`/`scan`/`get`/`dump`/`m2-power action=discover|status` read-only while requiring `Policy::Write` for `set` and mutating `m2-power` actions (`on`/`off`/`save`/`persist=yes`). Exposed via REST (`GET /rest/system/i2c`, `POST /rest/system/i2c/set`, `GET /rest/system/health`, `POST /rest/exec`).
+- **RBAC & REST**: Action-aware RBAC keeps `print`/`scan`/`get`/`dump`/`m2-power action=discover|status` read-only while requiring `Policy::Write` for `set` and mutating `m2-power` actions (`on`/`off`/`save`/`persist=yes`). Exposed via REST (`GET /rest/system/i2c`, `POST /rest/system/i2c/set`, `GET /rest/system/health`, `POST /rest/exec`, with `v0.8.8` HTTP `GET` read-only enforcement).
 - **Deduplicated SMBus `/system health`**: Enriches `/system health print` with SMBus-attached `hwmon` sensors (skipping already-seen `/sys/class/hwmon/*` nodes to prevent duplicates) plus safe read-only JEDEC JC42.4 thermal probing (`0x18..=0x1F`, tagged `source=i2c-<bus>@0x<addr>`).
 - **Non-Destructive Expander Discovery & Boot-Time Replay**: Scans `0x20..=0x27` and `0x38..=0x3F` read-only (`action=discover`), supports `pca9534`/`tca9534`/`pca9535`/`tca9535`/`pcf8574`/`custom` profiles with optional reset pulse (`reset-pulse-ms`) and `/sys/bus/pci/rescan`, and replays persisted enabled profiles automatically via `apply_boot_m2_power_from_tables()` at the start of `openrosd boot-init` (`bin/openrosd/src/main.rs`) **before** interface naming so M.2 modems enumerate first.
 - **Kernel Config**: `CONFIG_I2C_CHARDEV=y`, `CONFIG_I2C_SMBUS=y`, `CONFIG_I2C_I801=y`, `CONFIG_I2C_DESIGNWARE_*=y`, `CONFIG_GPIOLIB=y`, `CONFIG_GPIO_CDEV=y`, `CONFIG_GPIO_PCA953X=y`, and `CONFIG_GPIO_PCF857X=y` are enabled built-in (`=y`) in both `image/kernel.config` and `image/m90n-iot/kernel.config`.
@@ -68,7 +70,7 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 ### C. 4G/5G Cellular WWAN Support & Drivers (`187a3d6`, `311d5a3`)
 
-- **Pure-Rust WWAN Engine (`crates/openros-sys/src/wwan.rs`)**: Discovers USB & PCIe modems across sysfs, exposes `/interface lte print|monitor|set|enable|disable|fcc-unlock|m2-power-on` and `/interface lte apn print|add|set|remove` (with protected built-in `default` APN profile), and stages `qmicli`, `mbimcli`, `usb_modeswitch`, and `qmi-proxy`/`mbim-proxy` automatically into the rootfs in `image/build.sh` and `image/build-m90n-iot.sh`.
+- **Pure-Rust WWAN Engine (`crates/openros-sys/src/wwan.rs`)**: Discovers USB & PCIe modems across sysfs, exposes `/interface lte print|monitor|set|enable|disable|fcc-unlock|m2-power-on` and `/interface lte apn print|add|set|remove` (with protected built-in `default` APN profile, secret-field redaction on APN `password`, and `405` HTTP `GET` guards on `fcc-unlock`/`m2-power-on`), and stages `qmicli`, `mbimcli`, `usb_modeswitch`, and `qmi-proxy`/`mbim-proxy` automatically into the rootfs in `image/build.sh` and `image/build-m90n-iot.sh`.
 - **Built-in (`=y`) Linux `next-20261229` Modem Coverage**:
   - **Sierra Wireless EM7430** (`1199:9071/9079/907B/9070`, Cat-6 LTE-A): `qmi_wwan`, `cdc_mbim`, `qcserial`, Sierra QMI DMS FCC unlock (`--dms-set-fcc-authentication`).
   - **Dell Wireless DW5821e / Foxconn T77W968** (`413c:81d7/81e0`, `0489:e0b4`, Cat-16 SDX20): `cdc_mbim`, `qmi_wwan`, `cdc_ncm`, `option`, `qcaux`, Foxconn QMI-over-MBIM FCC unlock (`--device-open-mbim --dms-foxconn-set-fcc-authentication=0`).
@@ -88,13 +90,13 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 - Dedicated build pipeline (`image/build-m90n-iot.sh`, `image/m90n-iot/*`) targeting fanless Whiskey Lake-U **Lenovo ThinkCentre M90n-1 Nano IoT** (`11AH`/`11AJ`/`11AM`/`11AS`) with a monolithic **`CONFIG_MODULES=n`** kernel (`7.4.0-next-20261229-openros-m90n-iot`).
 - Built-in drivers for **Intel I219-LM** (`e1000e`), **Realtek RTL8111H & RTL8125B** (`r8169` + `rtl_nic` firmware), **SE30 IO Box 2× RTL8153B** (`r8152`), dual **M.2 NVMe** (`nvme` + `nvme_hwmon`), dual front **RS-232** (`ttyS0`/`ttyS1`), fanless thermal (`coretemp`/`int340x_thermal`), Intel TCO watchdog, discrete TPM 2.0, I2C/SMBus GPIO expanders, and 4G/5G WWAN modems.
-- Produces Hybrid BIOS/UEFI **ISO**, direct-flash GPT UEFI **USB `.img` / `.img.xz`**, and **`.orospkg`**, plus interactive NVMe installer `/sbin/openros-m90n-install` and `v0.8.0` adaptive `tmpfs`/`zram` sizing.
+- Produces Hybrid BIOS/UEFI **ISO**, direct-flash GPT UEFI **USB `.img` / `.img.xz`**, and **`.orospkg`**, plus interactive NVMe installer `/sbin/openros-m90n-install`, `v0.8.0` adaptive `tmpfs`/`zram` sizing, `v0.8.5` console login (`openrosd cli --login`), and PR #27 persistent Dropbear SSH host keys (`/rw/etc/dropbear`).
 - **M90n-1 BIOS Notes**: Set `Secure Boot = Disabled`, `Windows Modern Standby = Disabled`, and `LTE Support = For Linux` — see **[docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md)**.
 
 ### E. `linux-next` (`next-20261229`) Kernel & `-WO-[KERNEL]` Release Numbering (`311d5a3`)
 
-- Tracks upstream `Cargo.toml` version (`0.8.1`) and stamps release artifacts using `RELEASE_SUFFIX=WO` + `KERNEL_VERSION=next-20261229` → **`0.8.1-WO-next-20261229`** (embedded in `/etc/openros/release` and `.orospkg` `manifest.env`), while preserving numeric `KERNEL_VERSION=<X.Y.Z>` overrides (`cdn.kernel.org`) and rootless SBOM generation in `scripts/cve_kev_audit.py` (`OPENROS_RUST_CACHE` fallback).
-- Verified **`v0.8.1-WO-next-20261229`** build artifacts (`build/SHA256SUMS` & `build/SHA256SUMS.m90n-iot`):
+- Tracks upstream `Cargo.toml` version (`0.8.10`) and stamps release artifacts using `RELEASE_SUFFIX=WO` + `KERNEL_VERSION=next-20261229` → **`0.8.10-WO-next-20261229`** on fresh builds (embedded in `/etc/openros/release` and `.orospkg` `manifest.env`), while preserving numeric `KERNEL_VERSION=<X.Y.Z>` overrides (`cdn.kernel.org`) and rootless SBOM generation in `scripts/cve_kev_audit.py` (`OPENROS_RUST_CACHE` fallback).
+- Latest published & verified release artifacts (**[`v0.8.1-WO-next-20261229`](https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229)**, `build/SHA256SUMS` & `build/SHA256SUMS.m90n-iot`):
 
 | Profile | Artifact | Size | SHA-256 |
 | --- | --- | ---: | --- |
@@ -107,7 +109,52 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 ---
 
-## Upstream Changelog (`dionipe/OpenROS-Rust` `v0.6.x`–`v0.8.1`)
+## Upstream Changelog (`dionipe/OpenROS-Rust` `v0.6.x`–`v0.8.10`)
+
+- **Live Package Update Progress & Cancel (`v0.8.10`, Package-Only)**:
+  - **Engine (`openros-engine::packages`)**: Non-blocking `curl` polling with `Content-Length`, bytes downloaded, percentage, speed (`MiB/s`), archive/SHA256 verification states, and global active-job cancellation (`Cancel` / `Ctrl+C`).
+  - **WinBox (`[24, 24]`)**: Check For Updates, Download, and Download & Install run in a background thread without blocking the session loop, pushing live `status`/`state` updates to subscribed windows; `Cancel` stops the active `curl` download immediately.
+  - **WebFig & REST**: Added `System -> Packages -> Check For Updates` tab with channel selector, live progress bar, changelog, and Check/Download/Download & Install/Cancel buttons backed by `GET /rest/system/package/update/status` and `POST /rest/system/package/update/action`.
+  - **SSH / Console / WinBox & Web Terminals**: Live streaming progress output for `/system package update check-for-updates`, `download`, and `install` (`\r` updates on interactive TTYs, streaming HTTP chunks on `/rest/exec/stream`).
+
+- **Event-Script User-Mgmt Lock, Log Masking, Self-Group Lock & Persistent SSH Host Keys (`v0.8.9`, Package-Only — PR [#27](https://github.com/dionipe/OpenROS-Rust/pull/27))**:
+  - **Block `/user` Management in Event Scripts**: `scheduler`, `netwatch`, and `traffic-monitor` now block any statement modifying `/user` or `/user/group` (even when owned by a `full` user) and log a warning. User management is restricted to GUI (WebFig/WinBox), REST API (mutating methods + auth), and interactive terminal.
+  - **Mask Embedded Script Secrets in `/log`**: `redact_command_secrets()` now masks secrets inside quoted script parameters (e.g. `on-event="/user add ... password=***"`) so plaintext passwords never appear in `/log`.
+  - **Prevent Self-Group Downgrade**: Logged-in users cannot change their own `group` (enforced across CLI/WinBox/ROSAPI and REST `PATCH` `403 Forbidden`) and the `group` selector + `Remove` button are locked in WebFig when editing your own account.
+  - **Persistent SSH Host Keys (PR [#27](https://github.com/dionipe/OpenROS-Rust/pull/27), by @idpanyoet)**: Bind-mounts `/rw/etc/dropbear` to `/etc/dropbear` at boot so Dropbear SSH host keys survive reboots.
+
+- **REST API `GET` Read-Only Enforcement (`v0.8.8`, Package-Only)**:
+  - **Prevent CLI Mutations via HTTP `GET`**: Rejected any `/rest/...` `GET` path containing `=` or mutating/action verb segments (`add`, `set`, `unset`, `remove`, `delete`, `enable`, `disable`, `move`, `comment`, `reset`, `reboot`, `shutdown`, etc.) with `405 Method Not Allowed`. Mutations must use `PUT` (create), `POST`/`PATCH` (update), or `DELETE` (remove), closing CSRF/method-safety bypasses via browser URL navigation.
+
+- **Critical Privilege-Escalation Fix in `traffic-monitor` & `netwatch`, plus WinBox `[65]` Log Cleanup (`v0.8.7`, Package-Only)**:
+  - **`traffic-monitor` & `netwatch` `owner` Enforcement**: Fixed a critical privilege escalation where `/tool/traffic-monitor` executed `on-event` hardcoded as `"admin"` (and `/tool/netwatch` ran scripts as `"netwatch"`), allowing a `write`-group user to create a `full`-admin account. Both daemon workers now execute strictly as the entry's real `owner` (fail-closed if empty). CLI generic `add`/`set` and REST `PUT`/`POST`/`PATCH` always overwrite `owner = actor` across `system/scheduler`, `tool/traffic-monitor`, and `tool/netwatch`.
+  - **WinBox 4 Log Spam Fix**: Handled `([65], STD_LIST)` silently to eliminate `winbox: unhandled list to=[65]` spam in `/log`.
+
+- **SSH `pbkdf2_sha256` Double-Hash Fix, WinBox Diagnostic & Log Spam Cleanup (`v0.8.6`, Package-Only)**:
+  - **SSH `/etc/passwd` Sync Fix (`sync_ssh_passwd`)**: Fixed a `v0.8.2` regression where `pbkdf2_sha256$...` password hashes were double-hashed into `/etc/passwd`, causing Dropbear SSH login failures while WebFig succeeded. `protect_user_credentials()` and WebFig/REST login now store an irreversible Linux `$6$` SHA-512 crypt hash in `ssh-hash` (redacted across `/user print`, `/export`, REST `GET`, and ROSAPI) alongside `password` (`pbkdf2_sha256$...`) and `winbox-verifier` — zero plaintext at rest. If `ssh-hash` is missing, SSH is locked with `!` instead of double-hashing.
+  - **WinBox Login Diagnostics & Log Spam Fix**: Updated WinBox failed-login detection from `is_crypt_hash` to `is_stored_password_hash` so users with PBKDF2 hashes missing a `winbox-verifier` get a clear recovery message, and silenced unhandled WinBox 4 probes (`([24, 1], STD_LIST)` and `([65], STD_ITEM_GET | STD_GET)`).
+
+- **Full Security Hardening Release: Scheduler Privilege Fix, Console Login Prompt, ROSAPI Secret Redaction & Policy RBAC (`v0.8.5` — PR [#23](https://github.com/dionipe/OpenROS-Rust/pull/23) + Hardening Audit)**:
+  - **Scheduler `owner` Privilege-Escalation Fix (PR [#23](https://github.com/dionipe/OpenROS-Rust/pull/23), by @AASHS25 + REST follow-up)**: Removed `"scheduler"` from the unconditional bypass list in `actor_has_policy()`, stamped/re-stamped `owner = actor` across CLI `add`/`set` **and** REST `PUT`/`POST`/`PATCH /rest/generic/system/scheduler`, and executed scheduled jobs in the daemon strictly under their real `owner`.
+  - **Console Login Required (`openrosd cli --login`)**: Physical (`/dev/tty1`) and serial (`/dev/ttyS0`) consoles now require authenticating with a real `/user` account (no auto-login, hidden password echo, and dedicated `local-console` brute-force lockout).
+  - **ROSAPI Secret Redaction (`8728`/`8729`)**: Filtered `openros_engine::is_secret_param_key()` and `winbox-verifier` from all `!re` replies in `openros-proto-rosapi`.
+  - **`Policy::Policy` Gate for Raw Configs & Containers**: `POST /rest/routing/bird/custom-config`, `POST /rest/tool/proxy-lb/raw-config`, and `POST /rest/container/action` now require `Policy::Policy` (matching `/user` and `/user/group`).
+  - **Security Disclosure Policy**: Added [SECURITY.md](SECURITY.md) pointing reporters to GitHub Private Vulnerability Reporting.
+
+- **Container `root-dir` Sandbox, Generic REST Secret Redaction & Strict Password-Hash Validation (`v0.8.4`, Package-Only — PR [#20](https://github.com/dionipe/OpenROS-Rust/pull/20), [#21](https://github.com/dionipe/OpenROS-Rust/pull/21) & [#22](https://github.com/dionipe/OpenROS-Rust/pull/22), by @AASHS25)**:
+  - **Container `root-dir` Recursive-Delete Fix (PR [#22](https://github.com/dionipe/OpenROS-Rust/pull/22))**: `resolve_root_dir()` now confines container bundles strictly inside `CONTAINERS_DIR` using only `Path::file_name()`, preventing `DELETE /rest/generic/container/list/*id` from recursively deleting arbitrary paths such as `/` or `/rw/etc/openros`.
+  - **Generic REST `GET` Secret-Field Redaction (PR [#21](https://github.com/dionipe/OpenROS-Rust/pull/21))**: Made `openros_engine::is_secret_param_key()` public and applied it to every table in `GET /rest/generic/<table>` so WireGuard `private-key`, RADIUS `shared-secret`, and similar credentials are never echoed on read.
+  - **Strict Password-Hash Structure Validation (PR [#20](https://github.com/dionipe/OpenROS-Rust/pull/20))**: `is_stored_password_hash()` and `is_crypt_hash()` now validate the full format of `pbkdf2_sha256$...`, glibc `$6$`/`$5$`/`$1$`, bcrypt `$2a$`/`$2b$`/`$2y$`, and yescrypt `$y$` so plaintext passwords starting with hash prefixes are still hashed.
+
+- **Web XSS/CRLF Hardening, UserMan Reload Fix & `Files` Sandbox (`v0.8.3`, Package-Only — PR [#18](https://github.com/dionipe/OpenROS-Rust/pull/18) & PR [#19](https://github.com/dionipe/OpenROS-Rust/pull/19))**:
+  - **Stored/DOM XSS & UserMan Portal Fix (PR [#18](https://github.com/dionipe/OpenROS-Rust/pull/18), by @bembenk18)**: Escaped all dynamic fields in `/userman` (`esc()` + `textContent`), switched inline `onclick` handlers in `/userman` and WebFig (`deleteFromModal`, `saveFormModal`, BIRD 3 actions, Accel-PPP `Kick`) to `data-*` attributes, added `safeHttpUrl()` for CVE advisory links, fixed `/userman` **Apply & Reload FreeRADIUS** (`POST /rest/user-manager/reload`), added empty-name guard & input reset, stripped `\r`/`\n`/`\0` from HTTP headers & redirects, percent-encoded Hotspot `?dst=` with validated `Host`, added `X-Content-Type-Options: nosniff` / `X-Frame-Options: SAMEORIGIN` / `Referrer-Policy: same-origin`, and validated `name` on `PUT`/`PATCH` `/rest/generic/user-manager/*`.
+  - **`resolve_file_path` Sandbox Escape Fix (PR [#19](https://github.com/dionipe/OpenROS-Rust/pull/19), by @AASHS25)**: Restricted user-supplied filenames in `/tool fetch`, `/system backup`, `/system sup-output`, and `/tool sniffer` to `Path::file_name()` inside `files_dir` (blocking absolute paths and `../` traversals with `Policy::Write`).
+
+- **No Plaintext Passwords At-Rest & Honest `/system/license` (`v0.8.2`, Package-Only — Issue [#17](https://github.com/dionipe/OpenROS-Rust/issues/17))**:
+  - **PBKDF2 + EC-SRP5 Verifier**: `/user add`, `/user set`, Cloud-Init, WinBox, and startup migration now persist only salted `pbkdf2_sha256$...` hashes (or preserve `$6$` Cloud-Init crypt hashes verbatim) plus an irreversible `winbox-verifier` (`<salt_hex>:<x_gamma_hex>`) for WinBox 3/4 EC-SRP5 login — **zero plaintext passwords on disk**.
+  - **No `$6$` Downgrade on WebFig/REST Login**: First WebFig/REST login of a Cloud-Init `$6$` user now writes only `winbox-verifier` while leaving the `$6$` hash intact (both `password` and `winbox-verifier` are omitted from `/user print`, `/export`, and REST responses).
+  - **`/system/license` (CLI, REST & WebFig)**: Honest MIT License & attribution view with a persistent unique installation `software-id` (`OROS-XXXX-XXXX` stored in `/rw/etc/openros/software-id`).
+  - Temporary `winbox: unhandled` trace logging in `openros-proto-winbox` to capture the exact `SYS_TO` path for WinBox 4's `License` dialog.
 
 - **License Compliance & TLS Dependency Cleanup (`v0.8.1`)**:
   - **MIT Notices Bundled in Release Images (Issue [#16](https://github.com/dionipe/OpenROS-Rust/issues/16))**: Added root [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (preserving `PawanOsman/OpenROS` MIT copyright & attribution), restored upstream header in `tools/create-data-disk.sh`, clarified `schema.rs` attribution, and bundled both notices into `/usr/share/doc/openros/` inside every `ISO`, `.qcow2`, and `.orospkg`.
@@ -240,7 +287,7 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 ```text
 OpenROS-Karatan/
-├── Cargo.toml                    # Cargo workspace (v0.8.1, unsafe_code = "forbid")
+├── Cargo.toml                    # Cargo workspace (v0.8.10, unsafe_code = "forbid")
 ├── crates/
 │   ├── openros-model/            # Typed RouterOS values, menu registry (incl. system/i2c, interface/lte), 7.24.8 schema loader
 │   ├── openros-sys/              # OS backend trait & native Linux next-20261229 Netlink/sysfs/i2cdev/WWAN backend
@@ -279,7 +326,7 @@ OpenROS-Karatan/
     ├── initramfs-init            # BusyBox initramfs: atomic .orospkg upgrade/rollback + adaptive tmpfs/zram + OverlayFS
     ├── isolinux.cfg              # BIOS bootloader configuration
     ├── grub.cfg                  # UEFI bootloader configuration
-    ├── build.sh                  # Generic hybrid BIOS/UEFI ISO + base .orospkg builder (0.8.1-WO-next-20261229)
+    ├── build.sh                  # Generic hybrid BIOS/UEFI ISO + base .orospkg builder (0.8.10-WO-next-20261229)
     ├── build-m90n-iot.sh         # Dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + USB .img builder
     ├── m90n-iot/                 # M90n-1 IoT monolithic kernel config, GRUB/ISOLINUX, initramfs & NVMe installer
     ├── build-extra-pkg.sh        # Reusable single extra package (.orospkg) builder
@@ -313,9 +360,9 @@ Start the RouterOS Binary API server on loopback (default `127.0.0.1:8728`):
 cargo run -p openrosd -- rosapi --listen 127.0.0.1:8728
 ```
 
-## Building a Linux `next-20261229` Image & Packages (`0.8.1-WO-next-20261229`)
+## Building a Linux `next-20261229` Image & Packages (`0.8.10-WO-next-20261229`)
 
-`image/build.sh` and `image/build-m90n-iot.sh` follow upstream `Cargo.toml` versioning (`0.8.1`) with the release suffix **`-WO-<KERNEL_VERSION>`** (`RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.1-WO-next-20261229`**). By default both scripts fetch `linux-next` (`https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz`, building kernel `7.4.0-next-20261229`); pass `KERNEL_VERSION=<X.Y.Z>` (e.g., `KERNEL_VERSION=7.3.1`) to override with a numeric `cdn.kernel.org` release tarball.
+`image/build.sh` and `image/build-m90n-iot.sh` follow upstream `Cargo.toml` versioning (`0.8.10`) with the release suffix **`-WO-<KERNEL_VERSION>`** (`RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.10-WO-next-20261229`**). By default both scripts fetch `linux-next` (`https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz`, building kernel `7.4.0-next-20261229`); pass `KERNEL_VERSION=<X.Y.Z>` (e.g., `KERNEL_VERSION=7.3.1`) to override with a numeric `cdn.kernel.org` release tarball.
 
 `image/build.sh` automatically compiles the four native static helpers in `native/` into `/sbin/` via `native/build-ftlc.sh`, using **FTLC** by default (`OPENROS_CC` → `ftlc` → `$HOME/.ftlc/bin/ftlc` → `$HOME/.local/bin/ftlc` → `musl-gcc` → `gcc` → `clang`). If `ftlc` is not installed on the build host, it falls back cleanly to `musl-gcc`, `gcc`, or `clang` (see [docs/FTLC.md](docs/FTLC.md) for FTLC installation and compiler options).
 
@@ -332,7 +379,7 @@ bash native/bench-ftlc.sh
 On a Linux x86_64 host (or WSL2):
 
 ```bash
-# Build generic hybrid BIOS/UEFI ISO + core .orospkg with Linux next-20261229 (0.8.1-WO-next-20261229)
+# Build generic hybrid BIOS/UEFI ISO + core .orospkg with Linux next-20261229 (0.8.10-WO-next-20261229)
 sudo bash image/build.sh
 
 # Build dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + direct-flash USB .img/.img.xz + .orospkg
@@ -350,7 +397,7 @@ sudo bash image/build-all-extra-pkgs.sh
 sudo bash image/build-all-extra-pkgs.sh extra-tools iot user-manager
 ```
 
-Outputs are written to `build/` with verified checksums in `build/SHA256SUMS` and `build/SHA256SUMS.m90n-iot` (where `<release>` defaults to `0.8.1-WO-next-20261229`):
+Outputs are written to `build/` with verified checksums in `build/SHA256SUMS` and `build/SHA256SUMS.m90n-iot` (where `<release>` defaults to `0.8.10-WO-next-20261229`):
 - `build/openros-rust-<release>-x86_64.iso` — Bootable generic hybrid BIOS/UEFI ISO
 - `build/openros-rust-<release>-x86_64.orospkg` — Generic base system in-place upgrade archive
 - `build/openros-karatan-m90n-iot-<release>-x86_64.iso` — Lenovo ThinkCentre M90n-1 Nano IoT hybrid BIOS/UEFI ISO
@@ -507,8 +554,56 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <strong>BoxPhone</strong><br />
       <a href="https://boxphone.io">boxphone.io</a>
     </td>
-    <td width="25%"></td>
-    <td width="25%"></td>
+    <td align="center" width="25%">
+      <a href="https://sumopod.com" target="_blank">
+        <img src="sponsor/sumopod.png" alt="SumoPod" height="60" />
+      </a>
+      <br />
+      <strong>SumoPod</strong><br />
+      <a href="https://sumopod.com">sumopod.com</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://maintek.net.id" target="_blank">
+        <img src="sponsor/maintek.png" alt="MAJUIN - PT Maintek Juara Intisolusi" height="60" />
+      </a>
+      <br />
+      <strong>MAJUIN</strong><br />
+      <a href="https://maintek.net.id">maintek.net.id</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://hosmon.net" target="_blank">
+        <img src="sponsor/hosmon.png" alt="HOSMON.NET" height="60" />
+      </a>
+      <br />
+      <strong>HOSMON.NET</strong><br />
+      <a href="https://hosmon.net">hosmon.net</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="https://www.kencengsolusindo.co.id" target="_blank">
+        <img src="sponsor/kencengsolusindo.png" alt="Kenceng Solusindo" height="60" />
+      </a>
+      <br />
+      <strong>Kenceng Solusindo</strong><br />
+      <a href="https://www.kencengsolusindo.co.id">kencengsolusindo.co.id</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://winartha.net.id" target="_blank">
+        <img src="sponsor/winartha.png" alt="WinArtha" height="60" />
+      </a>
+      <br />
+      <strong>WinArtha</strong><br />
+      <a href="https://winartha.net.id">winartha.net.id</a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://cloudolt.id" target="_blank">
+        <img src="sponsor/cloudolt.png" alt="CloudOLT" height="60" />
+      </a>
+      <br />
+      <strong>CloudOLT</strong><br />
+      <a href="https://cloudolt.id">cloudolt.id</a>
+    </td>
     <td width="25%"></td>
   </tr>
 </table>
@@ -519,8 +614,9 @@ Thank you to everyone who has contributed to **OpenROS-Rust**!
 
 - **[@AgungBahtiarr](https://github.com/AgungBahtiarr)** (Agung Bahtiar) — Low-memory 128 MB boot fix (initramfs LZMA2 dict & zram swap, [#5](https://github.com/dionipe/OpenROS-Rust/issues/5), [#6](https://github.com/dionipe/OpenROS-Rust/pull/6))
 - **[@iluser](https://github.com/iluser)** (ILWAN) — Hotspot `table inet openros_hotspot`, removal of `fib daddr`, and `CONFIG_NFT_FIB_*` kernel support ([#8](https://github.com/dionipe/OpenROS-Rust/pull/8))
-- **[@idpanyoet](https://github.com/idpanyoet)** (PanyOet) — MikroTik Android app compatibility (bare `7.3` version, Hotspot active count, Detect Internet defaults, [#11](https://github.com/dionipe/OpenROS-Rust/pull/11)), WebFig login-flash & live Interfaces table fixes ([#12](https://github.com/dionipe/OpenROS-Rust/pull/12)), and detailed firewall boot validation report ([#9](https://github.com/dionipe/OpenROS-Rust/issues/9))
-- **[@AASHS25](https://github.com/AASHS25)** — `/interface ethernet monitor` SFP/SFP+/SFP28 DDM diagnostics (SFF-8472 decoder & `ethtool` generic-netlink reader, [#13](https://github.com/dionipe/OpenROS-Rust/pull/13)), Clippy `is_multiple_of` cleanup ([#14](https://github.com/dionipe/OpenROS-Rust/pull/14)), and `rustls-pemfile` → `rustls-pki-types` TLS migration ([#15](https://github.com/dionipe/OpenROS-Rust/pull/15))
+- **[@idpanyoet](https://github.com/idpanyoet)** (PanyOet) — MikroTik Android app compatibility (bare `7.3` version, Hotspot active count, Detect Internet defaults, [#11](https://github.com/dionipe/OpenROS-Rust/pull/11)), WebFig login-flash & live Interfaces table fixes ([#12](https://github.com/dionipe/OpenROS-Rust/pull/12)), detailed firewall boot validation report ([#9](https://github.com/dionipe/OpenROS-Rust/issues/9)), and persistent Dropbear SSH host keys across reboots ([#27](https://github.com/dionipe/OpenROS-Rust/pull/27))
+- **[@AASHS25](https://github.com/AASHS25)** — `/interface ethernet monitor` SFP/SFP+/SFP28 DDM diagnostics (SFF-8472 decoder & `ethtool` generic-netlink reader, [#13](https://github.com/dionipe/OpenROS-Rust/pull/13)), Clippy `is_multiple_of` cleanup ([#14](https://github.com/dionipe/OpenROS-Rust/pull/14)), `rustls-pemfile` → `rustls-pki-types` TLS migration ([#15](https://github.com/dionipe/OpenROS-Rust/pull/15)), `resolve_file_path` `Files` directory sandbox fix ([#19](https://github.com/dionipe/OpenROS-Rust/pull/19)), strict structural password-hash validation ([#20](https://github.com/dionipe/OpenROS-Rust/pull/20)), generic REST `GET` secret-field redaction ([#21](https://github.com/dionipe/OpenROS-Rust/pull/21)), container `root-dir` recursive-delete sandbox fix ([#22](https://github.com/dionipe/OpenROS-Rust/pull/22)), and scheduler `owner` privilege-escalation fix ([#23](https://github.com/dionipe/OpenROS-Rust/pull/23))
+- **[@bembenk18](https://github.com/bembenk18)** (Bay) — Web XSS/CRLF/security-header hardening across `/userman`, WebFig & Hotspot redirects, plus `/rest/user-manager/reload` endpoint & input validation fixes ([#18](https://github.com/dionipe/OpenROS-Rust/pull/18))
 
 [![Contributors](https://contrib.rocks/image?repo=dionipe/OpenROS-Rust)](https://github.com/dionipe/OpenROS-Rust/graphs/contributors)
 
@@ -539,7 +635,9 @@ Portions of this repository (including `tools/create-data-disk.sh` and the compa
 - **Lenovo ThinkCentre M90n-1 Nano IoT Guide**: [docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md)
 - **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
 - **User Guide (Markdown)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- **Security Policy**: [SECURITY.md](SECURITY.md)
 - **Development Plan**: [docs/PLAN.md](docs/PLAN.md) (Fase 0 – Fase 6)
+- **OpenROS Desk (Upstream Pure-Rust GUI Client)**: https://github.com/dionipe/OpenROS-Desk
 - **Upstream Project & Website**: https://github.com/dionipe/OpenROS-Rust / https://dionipe.github.io/OpenROS-Rust
 - **Upstream User Guide (Web)**: https://dionipe.github.io/OpenROS-Rust/docs.html
 

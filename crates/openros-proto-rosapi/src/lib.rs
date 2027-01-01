@@ -554,7 +554,12 @@ fn process_sentence<B: SystemBackend>(
                     }
                     let attrs: Vec<String> = row
                         .iter()
-                        .filter(|(k, _)| proplist.as_ref().is_none_or(|p| p.contains(*k)))
+                        .filter(|(k, _)| {
+                            !openros_engine::is_secret_param_key(k)
+                                && k.as_str() != "winbox-verifier"
+                                && k.as_str() != "ssh-hash"
+                                && proplist.as_ref().is_none_or(|p| p.contains(*k))
+                        })
                         .map(|(k, v)| format!("={k}={v}"))
                         .collect();
                     let refs: Vec<&str> = attrs.iter().map(String::as_str).collect();

@@ -184,12 +184,23 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "cli" => {
-            let actor = std::env::var("USER")
+            let require_login = args[1..].iter().any(|a| a == "--login");
+            let env_actor = std::env::var("USER")
                 .or_else(|_| std::env::var("LOGNAME"))
                 .ok()
                 .map(|u| u.trim().to_string())
                 .filter(|u| !u.is_empty() && u != "root")
                 .unwrap_or_else(|| "admin".to_string());
+
+            let actor = if require_login {
+                match prompt_console_login(config_path.as_deref()) {
+                    Some(u) => u,
+                    None => return ExitCode::SUCCESS,
+                }
+            } else {
+                env_actor
+            };
+
             #[cfg(unix)]
             {
                 let sock = daemon::ipc_socket_path();
@@ -753,7 +764,7 @@ fn main() -> ExitCode {
             eprintln!("Usage:");
             eprintln!("  openrosd [--config <path>] serve [--socket /run/openrosd.sock]");
             eprintln!("  openrosd [--config <path>] boot-init");
-            eprintln!("  openrosd [--config <path>] cli");
+            eprintln!("  openrosd [--config <path>] cli [--login]");
             eprintln!("  openrosd [--config <path>] exec <routeros-command>");
             eprintln!("  openrosd [--config <path>] nft");
             eprintln!(
@@ -776,6 +787,81 @@ fn main() -> ExitCode {
             );
             eprintln!("  openrosd version");
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn prompt_console_login(config_path: Option<&str>) -> Option<String> {
+    use std::io::{self, Write};
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    println!();
+    println!("OpenROS-Rust {} (Console Login)", env!("CARGO_PKG_VERSION"));
+    loop {
+        print!("Login: ");
+        let _ = stdout.flush();
+        let mut user_buf = String::new();
+        match stdin.read_line(&mut user_buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        let username = user_buf.trim();
+        if username.is_empty() {
+            continue;
+        }
+
+        print!("Password: ");
+        let _ = stdout.flush();
+        #[cfg(unix)]
+        let _ = std::process::Command::new("stty").arg("-echo").status();
+        let mut pass_buf = String::new();
+        let read_res = stdin.read_line(&mut pass_buf);
+        #[cfg(unix)]
+        let _ = std::process::Command::new("stty").arg("echo").status();
+        println!();
+        match read_res {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        let password = pass_buf.trim_end_matches(['\r', '\n']);
+
+        #[cfg(unix)]
+        let auth_res = {
+            let sock = daemon::ipc_socket_path();
+            if config_path.is_none() && sock.exists() {
+                daemon::authenticate_over_ipc(&sock, username, password)
+            } else {
+                make_engine(config_path.map(str::to_string)).and_then(|eng| {
+                    let mut store = openros_auth::AuthStore::with_admin_password("");
+                    store.sync_from_tables(
+                        &eng.backend().list_generic("user/group"),
+                        &eng.backend().list_generic("user"),
+                    );
+                    store.authenticate(username, password, openros_auth::Policy::Read)
+                })
+            }
+        };
+        #[cfg(not(unix))]
+        let auth_res = make_engine(config_path.map(str::to_string)).and_then(|eng| {
+            let mut store = openros_auth::AuthStore::with_admin_password("");
+            store.sync_from_tables(
+                &eng.backend().list_generic("user/group"),
+                &eng.backend().list_generic("user"),
+            );
+            store.authenticate(username, password, openros_auth::Policy::Read)
+        });
+
+        match auth_res {
+            Ok(canonical) => return Some(canonical),
+            Err(msg) => {
+                if msg.contains("too many failed") {
+                    println!("Login locked: {msg}");
+                } else {
+                    println!("Login failed, incorrect username or password");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
         }
     }
 }

@@ -5,6 +5,8 @@
 //! - Supports policies: `read`, `write`, `api`, `winbox`, `web`, `rest-api`, `ssh`, `sensitive`,
 //!   `password`, `policy`, `reboot`, `local`, `test`.
 
+pub mod winbox_srp;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -154,16 +156,124 @@ pub fn hash_password_with_salt(password: &str, salt: &[u8]) -> String {
     )
 }
 
+/// Hash a password with PBKDF2-HMAC-SHA256 using a fresh random 16-byte salt.
+pub fn hash_password(password: &str) -> String {
+    let mut salt = [0u8; 16];
+    winbox_srp::fill_random(&mut salt);
+    hash_password_with_salt(password, &salt)
+}
+
+/// Returns true if `raw` is already an irreversible stored password hash (`pbkdf2_sha256$...`
+/// or Linux `crypt(3)` such as `$6$...`).
+///
+/// This checks the full structure of the hash, not just its prefix: a plaintext password an
+/// admin happens to choose that merely *starts with* `$6$` or `pbkdf2_sha256$` (e.g.
+/// `$6$ReallyStrongPassword123`) must still be treated as plaintext and hashed, never persisted
+/// verbatim. Matching on prefix alone previously let exactly that slip through as if it were
+/// already a hash.
+pub fn is_stored_password_hash(raw: &str) -> bool {
+    is_pbkdf2_hash(raw) || is_crypt_hash(raw)
+}
+
+fn is_pbkdf2_hash(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("pbkdf2_sha256$") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('$').collect();
+    let [iters, salt, digest] = parts.as_slice() else {
+        return false;
+    };
+    !iters.is_empty()
+        && iters.bytes().all(|b| b.is_ascii_digit())
+        && salt.len() == 32
+        && salt.bytes().all(|b| b.is_ascii_hexdigit())
+        && digest.len() == 64
+        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Convert a user-supplied password into `(stored_password_hash, optional_winbox_verifier)` so
+/// plaintext passwords are never persisted at rest.
+///
+/// - If `raw_password` is already a stored hash (`pbkdf2_sha256$...` or `$6$...`), it is preserved
+///   verbatim and no verifier can be derived (`None`).
+/// - If `raw_password` is plaintext (including empty), returns a salted PBKDF2 hash (or empty for
+///   blank password compatibility) plus an irreversible EC-SRP5 verifier for WinBox 3/4 login.
+pub fn prepare_user_credentials(username: &str, raw_password: &str) -> (String, Option<String>) {
+    if is_stored_password_hash(raw_password) {
+        (raw_password.to_string(), None)
+    } else if raw_password.is_empty() {
+        (
+            String::new(),
+            Some(winbox_srp::encode_winbox_verifier(username, "")),
+        )
+    } else {
+        (
+            hash_password(raw_password),
+            Some(winbox_srp::encode_winbox_verifier(username, raw_password)),
+        )
+    }
+}
+
 /// Returns true if `raw` is already a standard Linux `crypt(3)` hash (`$6$`, `$5$`, `$1$`, `$2*`, `$y$`),
 /// such as SHA-512 crypt hashes emitted by Proxmox VE / IDVE Cloud-Init.
+///
+/// Checks the full `$id$salt$digest` structure (and, for `$2*`/bcrypt, the rounds field and
+/// combined salt+digest field), not just the leading `$id$` marker -- a plaintext password that
+/// merely starts with e.g. `$6$` must not be mistaken for an existing hash.
 pub fn is_crypt_hash(raw: &str) -> bool {
-    raw.starts_with("$6$")
-        || raw.starts_with("$5$")
-        || raw.starts_with("$1$")
-        || raw.starts_with("$2a$")
-        || raw.starts_with("$2b$")
-        || raw.starts_with("$2y$")
-        || raw.starts_with("$y$")
+    const B64: &str = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let is_crypt_b64 = |s: &str| !s.is_empty() && s.chars().all(|c| B64.contains(c));
+
+    if let Some(rest) = raw
+        .strip_prefix("$6$")
+        .or_else(|| raw.strip_prefix("$5$"))
+        .or_else(|| raw.strip_prefix("$1$"))
+    {
+        let digest_len = if raw.starts_with("$6$") {
+            86
+        } else if raw.starts_with("$5$") {
+            43
+        } else {
+            22
+        };
+        // Optional `rounds=N$` parameter (glibc sha256/sha512-crypt only).
+        let rest = if let Some(after_rounds) = rest.strip_prefix("rounds=") {
+            match after_rounds.split_once('$') {
+                Some((n, tail)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => tail,
+                _ => return false,
+            }
+        } else {
+            rest
+        };
+        let Some((salt, digest)) = rest.rsplit_once('$') else {
+            return false;
+        };
+        return salt.len() <= 16
+            && is_crypt_b64(salt)
+            && digest.len() == digest_len
+            && is_crypt_b64(digest);
+    }
+    if let Some(rest) = raw
+        .strip_prefix("$2a$")
+        .or_else(|| raw.strip_prefix("$2b$"))
+        .or_else(|| raw.strip_prefix("$2y$"))
+    {
+        let Some((rounds, combined)) = rest.split_once('$') else {
+            return false;
+        };
+        return rounds.len() == 2
+            && rounds.bytes().all(|b| b.is_ascii_digit())
+            && combined.len() == 53
+            && is_crypt_b64(combined);
+    }
+    if let Some(rest) = raw.strip_prefix("$y$") {
+        // yescrypt's own parameter encoding varies with cost settings and isn't produced
+        // anywhere in this codebase; require the same `param$salt$digest` shape and a
+        // realistic minimum length rather than a scheme-exact one.
+        let parts: Vec<&str> = rest.split('$').collect();
+        return parts.len() == 3 && parts.iter().all(|p| is_crypt_b64(p)) && rest.len() >= 20;
+    }
+    false
 }
 
 const CRYPT_B64_ALPHABET: &[u8; 64] =
@@ -675,7 +785,7 @@ impl AuthStore {
         if password.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
             return Err("password cannot contain NUL or newline".into());
         }
-        let password_hash = if is_crypt_hash(password) {
+        let password_hash = if is_stored_password_hash(password) {
             password.to_string()
         } else {
             let salt = derive_salt(name);
@@ -908,5 +1018,44 @@ mod tests {
         assert!(!generated.contains(' '));
         assert!(verify_password("OpenROS-Secret!42", &generated));
         assert!(!verify_password("wrong", &generated));
+    }
+
+    #[test]
+    fn plaintext_passwords_merely_shaped_like_a_hash_are_still_hashed_not_stored_verbatim() {
+        // A password an admin actually chose that happens to *start with* a known hash
+        // prefix must never be mistaken for an already-hashed value and persisted as-is.
+        for plaintext in [
+            "$6$ReallyStrongPassword123",
+            "$2b$NotActuallyBcryptEither",
+            "pbkdf2_sha256$ThisIsJustAPassword",
+            "$1$short",
+            "$y$tooshort",
+        ] {
+            assert!(
+                !is_stored_password_hash(plaintext),
+                "{plaintext:?} must not be classified as an existing hash"
+            );
+            let (stored, verifier) = prepare_user_credentials("bob", plaintext);
+            assert_ne!(
+                stored, plaintext,
+                "{plaintext:?} must be hashed, not stored verbatim"
+            );
+            assert!(verify_password(plaintext, &stored));
+            assert!(verifier.is_some());
+        }
+
+        // Real hashes in every supported format must still be recognized and preserved.
+        let real_pbkdf2 = hash_password("whatever");
+        assert!(is_stored_password_hash(&real_pbkdf2));
+        let real_sha512_crypt = hash_linux_sha512_crypt("whatever");
+        assert!(is_stored_password_hash(&real_sha512_crypt));
+        let cloud_init_fixture = "$6$rounds=4096$testsalt$7T7zDYN/7i9k9DrQ5ozs5WYJ4KP0TH/jHwOYU4Yl5idWOMGsBCuHn/IYroZ0YrbiEpzDQ54Z8oPe/sdM0Hs7x0";
+        assert!(is_stored_password_hash(cloud_init_fixture));
+        let (stored, verifier) = prepare_user_credentials("bob", &real_pbkdf2);
+        assert_eq!(
+            stored, real_pbkdf2,
+            "an existing hash must be kept verbatim"
+        );
+        assert!(verifier.is_none(), "no verifier can be derived from a hash");
     }
 }

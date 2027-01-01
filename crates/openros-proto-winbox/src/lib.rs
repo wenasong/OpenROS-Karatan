@@ -80,6 +80,10 @@ impl WinboxCredentials {
     }
 
     /// Synchronize WinBox EC-SRP5 accounts from the live `/user` table.
+    ///
+    /// Prefers the stored irreversible `winbox-verifier` (`<salt_hex>:<x_gamma_hex>`) so plaintext
+    /// passwords never need to be stored on disk. Falls back to deriving from `password` only for
+    /// legacy unhashed/empty entries (never hashing `$6$` or `pbkdf2_sha256$` strings).
     pub fn sync_from_users(&mut self, user_rows: &[BTreeMap<String, String>]) {
         if user_rows.is_empty() {
             return;
@@ -92,15 +96,24 @@ impl WinboxCredentials {
             let Some(name) = u.get("name") else {
                 continue;
             };
+            if let Some(verifier) = u.get("winbox-verifier")
+                && let Some((salt, xg)) = openros_auth::winbox_srp::decode_winbox_verifier(verifier)
+            {
+                next.insert(name.clone(), (salt, xg));
+                continue;
+            }
             let pass = u.get("password").map(String::as_str).unwrap_or("");
+            if openros_auth::is_stored_password_hash(pass) {
+                // One-way password hash without a WinBox verifier yet; do not treat the hash
+                // string itself as the user's password.
+                continue;
+            }
             let mut salt = [0u8; 16];
             fill_random(&mut salt);
             let xg = make_validator(name, pass, &salt);
             next.insert(name.clone(), (salt, xg));
         }
-        if !next.is_empty() {
-            self.accounts = next;
-        }
+        self.accounts = next;
     }
 }
 
@@ -213,9 +226,21 @@ async fn read_encrypted_frame(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
 struct TerminalStream {
     rx: std::sync::mpsc::Receiver<Vec<u8>>,
     child: Arc<Mutex<Option<std::process::Child>>>,
+    cancel_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl TerminalStream {
+    fn from_rx(
+        rx: std::sync::mpsc::Receiver<Vec<u8>>,
+        cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            rx,
+            child: Arc::new(Mutex::new(None)),
+            cancel_flag: Some(cancel_flag),
+        }
+    }
+
     fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
         use std::io::Read;
         use std::process::{Command, Stdio};
@@ -268,10 +293,14 @@ impl TerminalStream {
         Ok(Self {
             rx,
             child: child_arc,
+            cancel_flag: None,
         })
     }
 
     fn stop(&self) {
+        if let Some(ref flag) = self.cancel_flag {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Ok(mut g) = self.child.lock()
             && let Some(mut c) = g.take()
         {
@@ -417,7 +446,7 @@ impl SessionState {
     }
 }
 
-async fn handle_client<B: SystemBackend>(
+async fn handle_client<B: SystemBackend + 'static>(
     mut stream: TcpStream,
     engine: Arc<Mutex<Engine<B>>>,
     _auth: Arc<Mutex<AuthStore>>,
@@ -495,12 +524,12 @@ async fn handle_client<B: SystemBackend>(
                         .into_iter()
                         .find(|r| r.get("name").map(String::as_str) == Some(canonical))
                         .and_then(|r| r.get("password").cloned())
-                        .is_some_and(|pw| openros_auth::is_crypt_hash(&pw))
+                        .is_some_and(|pw| openros_auth::is_stored_password_hash(&pw))
                 })
                 .unwrap_or(false);
             let note = if is_crypt_only {
                 format!(
-                    "WinBox [{peer}] login failed for '{}': password is still a one-way Cloud-Init crypt hash; log in once via WebFig or run '/user set {} password=...' to unlock WinBox EC-SRP5",
+                    "WinBox [{peer}] login failed for '{}': password is stored as a one-way hash without a WinBox verifier; log in once via WebFig or run '/user set {} password=...' to unlock WinBox EC-SRP5",
                     srp.username, srp.username
                 )
             } else {
@@ -1172,7 +1201,7 @@ fn item_snapshot_for_path<B: SystemBackend>(
     Some(m)
 }
 
-fn list_objects_for_path<B: SystemBackend>(
+fn list_objects_for_path<B: SystemBackend + 'static>(
     session: &mut SessionState,
     path: &[u32],
     engine: &Arc<Mutex<Engine<B>>>,
@@ -1197,7 +1226,7 @@ fn list_objects_for_path<B: SystemBackend>(
     found_any.then_some(all_objs)
 }
 
-fn collect_subscription_events<B: SystemBackend>(
+fn collect_subscription_events<B: SystemBackend + 'static>(
     session: &mut SessionState,
     engine: &Arc<Mutex<Engine<B>>>,
 ) -> Vec<M2Message> {
@@ -1310,7 +1339,7 @@ fn collect_subscription_events<B: SystemBackend>(
     events
 }
 
-fn dispatch_message<B: SystemBackend>(
+fn dispatch_message<B: SystemBackend + 'static>(
     session: &mut SessionState,
     msg: &M2Message,
     engine: &Arc<Mutex<Engine<B>>>,
@@ -1491,6 +1520,12 @@ fn dispatch_message<B: SystemBackend>(
             }
             vec![base_reply(msg)]
         }
+        ([24, 1], STD_LIST) => vec![list_reply(msg, Vec::new())],
+        // WinBox 4 auxiliary item/list probe ([65])
+        ([65], STD_ITEM_GET | STD_GET | STD_SUBSCRIBE | STD_UNSUBSCRIBE) => {
+            vec![base_reply(msg)]
+        }
+        ([65], STD_LIST) => vec![list_reply(msg, Vec::new())],
         // System Resources ([24, 2]): ITEM_GET = overview, LIST = CPU per-core table
         ([24, 2], STD_ITEM_GET) => vec![handle_resources(msg, engine)],
         ([24, 2], STD_LIST) => vec![windows::handle_resources_cpu(msg, engine)],
@@ -1792,15 +1827,28 @@ fn dispatch_message<B: SystemBackend>(
         )],
         ([127, 4], _) => vec![windows::handle_romon_discovery(session, msg, cmd, engine)],
         // Graceful empty responses for subscriptions, gets & auxiliary item/list windows
-        (_, STD_SUBSCRIBE | STD_UNSUBSCRIBE | STD_ITEM_GET | STD_GET) => {
+        (p, STD_SUBSCRIBE | STD_UNSUBSCRIBE | STD_ITEM_GET | STD_GET) => {
+            if cmd != STD_UNSUBSCRIBE && !p.is_empty() {
+                eprintln!("winbox: unhandled to={p:?} cmd=0x{cmd:x}");
+            }
             vec![base_reply(msg)]
         }
-        (_, STD_LIST) => vec![list_reply(msg, Vec::new())],
-        _ => vec![error_reply(
-            msg,
-            ERR_UNSUPPORTED,
-            "Unsupported management command",
-        )],
+        (p, STD_LIST) => {
+            if !p.is_empty() {
+                eprintln!("winbox: unhandled list to={p:?}");
+            }
+            vec![list_reply(msg, Vec::new())]
+        }
+        (p, c) => {
+            if !p.is_empty() {
+                eprintln!("winbox: unsupported to={p:?} cmd=0x{c:x}");
+            }
+            vec![error_reply(
+                msg,
+                ERR_UNSUPPORTED,
+                "Unsupported management command",
+            )]
+        }
     }
 }
 
@@ -4619,7 +4667,7 @@ fn handle_ip_services<B: SystemBackend>(
     }
 }
 
-fn handle_terminal<B: SystemBackend>(
+fn handle_terminal<B: SystemBackend + 'static>(
     session: &mut SessionState,
     msg: &M2Message,
     cmd: u32,
@@ -4823,6 +4871,103 @@ fn handle_terminal<B: SystemBackend>(
                             let guard = engine.lock().expect("engine mutex poisoned");
                             guard.backend().backend_name() == "mock"
                         };
+                        if !is_mock
+                            && let Some(action) =
+                                openros_engine::packages::parse_update_stream_action(
+                                    trimmed, &chan.ctx,
+                                )
+                        {
+                            let (paths, mut st) = {
+                                let guard = engine.lock().expect("engine mutex poisoned");
+                                (guard.package_paths(), guard.package_update_state())
+                            };
+                            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+                            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let cancel_thr = Arc::clone(&cancel);
+                            let eng = Arc::clone(engine);
+                            let user = session.username.clone();
+                            std::thread::spawn(move || {
+                                let mut last_sent = String::new();
+                                let mut on_progress =
+                                    |s: &openros_engine::packages::PackageUpdateState| {
+                                        if s.status != last_sent {
+                                            last_sent = s.status.clone();
+                                            let _ = tx.send(
+                                                format!("  status: {}\r\n", s.status).into_bytes(),
+                                            );
+                                            let mut g = eng.lock().expect("engine mutex poisoned");
+                                            let _ = g.save_package_update_state(s);
+                                        }
+                                    };
+                                if action == "check" {
+                                    match openros_engine::packages::check_for_updates_with_progress(
+                                        &mut st,
+                                        &mut on_progress,
+                                    ) {
+                                        Ok(_) => {
+                                            let _ = tx.send(
+                                                format!(
+                                                    "  installed-version: {}\r\n     latest-version: {}\r\n",
+                                                    st.installed_version, st.latest_version
+                                                )
+                                                .into_bytes(),
+                                            );
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(
+                                                format!("\x1b[1;31merror:\x1b[0m {e}\r\n")
+                                                    .into_bytes(),
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    let auto_install = action == "install";
+                                    let res =
+                                        openros_engine::packages::download_update_with_progress(
+                                            &paths,
+                                            &mut st,
+                                            Some(&cancel_thr),
+                                            &mut on_progress,
+                                        );
+                                    let mut g = eng.lock().expect("engine mutex poisoned");
+                                    let _ = g.save_package_update_state(&st);
+                                    match res {
+                                        Ok(p) if auto_install => {
+                                            let _ = tx.send(
+                                                format!("staged: {}\r\n", p.display()).into_bytes(),
+                                            );
+                                            match g.execute("/system package update install", &user)
+                                            {
+                                                Ok(out) => {
+                                                    let _ = tx.send(
+                                                        out.text.replace('\n', "\r\n").into_bytes(),
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    let _ = tx.send(
+                                                        format!("\x1b[1;31merror:\x1b[0m {e}\r\n")
+                                                            .into_bytes(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Ok(p) => {
+                                            let _ = tx.send(
+                                                format!("staged: {}\r\n", p.display()).into_bytes(),
+                                            );
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(
+                                                format!("\x1b[1;31merror:\x1b[0m {e}\r\n")
+                                                    .into_bytes(),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                            chan.active_stream = Some(TerminalStream::from_rx(rx, cancel));
+                            continue;
+                        }
                         if !is_mock
                             && let Some((program, args)) =
                                 openros_cli::parse_streaming_command(trimmed, &chan.ctx)
@@ -8540,5 +8685,36 @@ mod tests {
         );
         let model = ask(vec![24, 2], STD_ITEM_GET).get_text(0x2C).unwrap();
         assert!(model.contains(env!("CARGO_PKG_VERSION")), "{model}");
+    }
+
+    #[test]
+    fn winbox_sync_uses_verifier_and_skips_unverified_crypt_hash() {
+        let mut creds = WinboxCredentials::with_admin_password("");
+        let verifier = openros_auth::winbox_srp::encode_winbox_verifier("alice", "AlicePass!9");
+        let (exp_salt, exp_xg) =
+            openros_auth::winbox_srp::decode_winbox_verifier(&verifier).unwrap();
+
+        let mut alice = BTreeMap::new();
+        alice.insert("name".into(), "alice".into());
+        alice.insert(
+            "password".into(),
+            openros_auth::hash_password("AlicePass!9"),
+        );
+        alice.insert("winbox-verifier".into(), verifier);
+
+        let mut bob = BTreeMap::new();
+        bob.insert("name".into(), "bob".into());
+        bob.insert(
+            "password".into(),
+            "$6$rounds=4096$testsalt$7T7zDYN/7i9k9DrQ5ozs5WYJ4KP0TH/jHwOYU4Yl5idWOMGsBCuHn/IYroZ0YrbiEpzDQ54Z8oPe/sdM0Hs7x0".into(),
+        );
+
+        creds.sync_from_users(&[alice, bob]);
+        assert_eq!(creds.lookup("alice"), Some((exp_salt, exp_xg)));
+        assert_eq!(
+            creds.lookup("bob"),
+            None,
+            "hash without winbox-verifier must not be treated as plaintext password"
+        );
     }
 }

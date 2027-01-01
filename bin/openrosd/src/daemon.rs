@@ -998,6 +998,59 @@ fn sync_runtime_services(rt: &SharedRuntime) {
     }
 }
 
+fn ssh_passwd_hash_for_user(u: &BTreeMap<String, String>) -> String {
+    if let Some(sh) = u.get("ssh-hash") {
+        if sh.is_empty() {
+            return String::new();
+        }
+        if openros_auth::is_crypt_hash(sh) {
+            return sh.clone();
+        }
+    }
+    let pw = u.get("password").map(String::as_str).unwrap_or("");
+    if pw.is_empty() {
+        return String::new();
+    }
+    if openros_auth::is_crypt_hash(pw) {
+        return pw.to_string();
+    }
+    if openros_auth::is_stored_password_hash(pw) {
+        // Never double-hash a PBKDF2/other non-crypt hash string into /etc/passwd;
+        // lock SSH until `ssh-hash` is populated by WebFig login or `/user set`.
+        return "!".to_string();
+    }
+    openros_auth::hash_linux_sha512_crypt(pw)
+}
+
+fn script_touches_user_mgmt(script: &str) -> bool {
+    for raw_stmt in script.split([';', '\n']) {
+        let normalized = raw_stmt.trim().trim_start_matches('/').replace('/', " ");
+        let toks: Vec<String> = normalized
+            .split_whitespace()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if toks.is_empty() {
+            continue;
+        }
+        if toks[0] == "user" {
+            let verb_idx = if toks.get(1).map(String::as_str) == Some("group") {
+                2
+            } else {
+                1
+            };
+            if let Some(verb) = toks.get(verb_idx)
+                && matches!(
+                    verb.as_str(),
+                    "add" | "set" | "remove" | "enable" | "disable" | "comment" | "unset"
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn sync_ssh_passwd(
     user_rows: &[BTreeMap<String, String>],
     ssh_key_rows: &[BTreeMap<String, String>],
@@ -1006,15 +1059,6 @@ fn sync_ssh_passwd(
     if !Path::new("/bin/openrosd-ssh-shell").exists() {
         return;
     }
-    let hash_for = |pw: &str| -> String {
-        if pw.is_empty() {
-            return String::new();
-        }
-        if openros_auth::is_crypt_hash(pw) {
-            return pw.to_string();
-        }
-        openros_auth::hash_linux_sha512_crypt(pw)
-    };
 
     let admin_pw = user_rows
         .iter()
@@ -1109,8 +1153,7 @@ fn sync_ssh_passwd(
                 .stderr(std::process::Stdio::null())
                 .status();
         }
-        let pw = u.get("password").map(String::as_str).unwrap_or("");
-        let h = hash_for(pw);
+        let h = ssh_passwd_hash_for_user(u);
         lines.push(format!(
             "{name}:{h}:{uid}:1000:OpenROS User:{home_dir}:/bin/openrosd-ssh-shell"
         ));
@@ -1353,6 +1396,15 @@ pub fn run_unified_daemon(
     // Protect the control-plane daemon from being killed first under memory pressure
     #[cfg(target_os = "linux")]
     let _ = std::fs::write("/proc/self/oom_score_adj", "-500\n");
+
+    // Migrate any legacy plaintext passwords in `/user` to PBKDF2 + WinBox EC-SRP5 verifiers
+    let migrated_users = engine.migrate_plaintext_user_passwords();
+    if migrated_users > 0 {
+        engine.record_log(
+            "system,info",
+            format!("migrated {migrated_users} legacy plaintext user password(s) to PBKDF2 + EC-SRP5 verifier"),
+        );
+    }
 
     // Apply firewall rules, IP/IPv6 sysctl settings, QoS, IPsec, and VPN/PPP services on daemon startup
     {
@@ -1987,11 +2039,28 @@ pub fn run_unified_daemon(
                                 ),
                             );
                             let script_key = if res.up { "up-script" } else { "down-script" };
-                            if let Some(script) = row.get(script_key).filter(|s| !s.is_empty()) {
-                                let mut ctx = Vec::new();
-                                let _ = openros_script::execute_cli_line(
-                                    &mut vm, &mut g, &mut ctx, script, "netwatch",
-                                );
+                            let owner = row
+                                .get("owner")
+                                .map(String::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            if let (Some(script), Some(owner)) = (
+                                row.get(script_key).filter(|s| !s.is_empty()),
+                                owner,
+                            ) {
+                                if script_touches_user_mgmt(script) {
+                                    g.record_log(
+                                        "system,warning",
+                                        format!(
+                                            "netwatch script blocked for '{owner}': user management is not allowed in event scripts"
+                                        ),
+                                    );
+                                } else {
+                                    let mut ctx = Vec::new();
+                                    let _ = openros_script::execute_cli_line(
+                                        &mut vm, &mut g, &mut ctx, script, owner,
+                                    );
+                                }
                             }
                         }
                     }
@@ -2122,9 +2191,31 @@ pub fn run_unified_daemon(
                             .cloned()
                             .unwrap_or_else(|| on_event.clone());
 
-                        // [G-25] Execute full multi-statement source through ScriptVm::eval
+                        // [G-25] Execute full multi-statement source through ScriptVm::eval.
+                        // [security] Run as this entry's own `owner` (the actor who created or
+                        // last edited it -- see `("system/scheduler", "add"/"set")`), never a
+                        // blanket-trusted actor: a scheduler fires unattended, so without this
+                        // an actor with no more than `Policy::Write` could schedule `/user add
+                        // ... group=full` and get a brand new full-admin account once it ran.
+                        // Entries that predate this fix (or were seeded outside the engine, e.g.
+                        // factory defaults) have no `owner` yet; treat those as admin-owned
+                        // rather than widening the blanket bypass to cover them.
+                        let owner = job
+                            .get("owner")
+                            .cloned()
+                            .unwrap_or_else(|| "admin".to_string());
                         let mut g = eng.lock().expect("engine mutex poisoned");
-                        let run_res = vm.eval(&script_source, &mut g, "scheduler");
+                        let run_res = if script_touches_user_mgmt(&script_source) {
+                            g.record_log(
+                                "system,warning",
+                                format!(
+                                    "scheduler '{name}' blocked for '{owner}': user management is not allowed in on-event scripts"
+                                ),
+                            );
+                            Err("user management is not allowed in on-event scripts".into())
+                        } else {
+                            vm.eval(&script_source, &mut g, &owner)
+                        };
                         let new_count = job
                             .get("run-count")
                             .and_then(|s| s.parse::<u64>().ok())
@@ -2336,18 +2427,36 @@ pub fn run_unified_daemon(
                                     "traffic-monitor '{name}' triggered on {iface} ({bps} bps)"
                                 ),
                             );
-                            // [D-20] Execute configured `on-event` script/command when threshold triggers
-                            if !on_event.trim().is_empty() {
-                                let mut vm = openros_script::ScriptVm::default();
-                                let mut ctx = Vec::new();
-                                for stmt in on_event
-                                    .split([';', '\n'])
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    let _ = openros_script::execute_cli_line(
-                                        &mut vm, &mut g, &mut ctx, stmt, "admin",
+                            // [D-20] Execute configured `on-event` script/command strictly as the
+                            // entry's real `owner` (never hardcoded `"admin"`). Fail closed if no
+                            // owner is recorded so unprivileged users cannot escalate privileges.
+                            let owner = r
+                                .get("owner")
+                                .map(String::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            if !on_event.trim().is_empty()
+                                && let Some(owner) = owner
+                            {
+                                if script_touches_user_mgmt(&on_event) {
+                                    g.record_log(
+                                        "system,warning",
+                                        format!(
+                                            "traffic-monitor '{name}' blocked for '{owner}': user management is not allowed in on-event scripts"
+                                        ),
                                     );
+                                } else {
+                                    let mut vm = openros_script::ScriptVm::default();
+                                    let mut ctx = Vec::new();
+                                    for stmt in on_event
+                                        .split([';', '\n'])
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        let _ = openros_script::execute_cli_line(
+                                            &mut vm, &mut g, &mut ctx, stmt, owner,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -2612,6 +2721,51 @@ async fn handle_ipc_client(stream: tokio::net::UnixStream, shared: Arc<SharedRun
 
         let mut should_sync = false;
         let resp = match req.op.as_str() {
+            "auth" => {
+                // Dedicated virtual key so console brute-force lockout never blocks
+                // unrelated REST/API requests coming from 127.0.0.1.
+                let console_key = "local-console";
+                let auth_res = {
+                    let mut guard = shared.auth.lock().expect("auth mutex poisoned");
+                    if let Some(secs) = guard.is_ip_locked(console_key) {
+                        Err(format!("too many failed login attempts (retry in {secs}s)"))
+                    } else {
+                        match guard.authenticate(&req.actor, &req.line, openros_auth::Policy::Read)
+                        {
+                            Ok(canonical) => {
+                                guard.record_login_success(console_key);
+                                Ok(canonical)
+                            }
+                            Err(_) => {
+                                guard.record_login_failure(console_key);
+                                Err("invalid user name or password".to_string())
+                            }
+                        }
+                    }
+                };
+                match auth_res {
+                    Ok(canonical) => IpcResponse {
+                        ok: true,
+                        text: canonical,
+                        error: String::new(),
+                        prompt: String::new(),
+                        backend: String::new(),
+                        safe_mode: false,
+                        context: Vec::new(),
+                        interfaces: Vec::new(),
+                    },
+                    Err(msg) => IpcResponse {
+                        ok: false,
+                        text: String::new(),
+                        error: msg,
+                        prompt: String::new(),
+                        backend: String::new(),
+                        safe_mode: false,
+                        context: Vec::new(),
+                        interfaces: Vec::new(),
+                    },
+                }
+            }
             "info" => {
                 let eng = shared.engine.lock().expect("engine mutex poisoned");
                 let ifaces = eng
@@ -2798,6 +2952,46 @@ async fn handle_ipc_client(stream: tokio::net::UnixStream, shared: Arc<SharedRun
     }
 }
 
+#[cfg(unix)]
+pub fn authenticate_over_ipc(
+    socket_path: &Path,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let stream = StdUnixStream::connect(socket_path)
+        .map_err(|e| format!("cannot connect to '{}': {e}", socket_path.display()))?;
+    let mut writer = stream
+        .try_clone()
+        .map_err(|e| format!("failed to clone IPC stream: {e}"))?;
+    let mut reader = BufReader::new(stream);
+    let req = IpcRequest {
+        op: "auth".into(),
+        actor: username.to_string(),
+        line: password.to_string(),
+        peer_ip: String::new(),
+    };
+    let encoded = serde_json::to_string(&req).map_err(|e| format!("encode error: {e}"))?;
+    writer
+        .write_all(encoded.as_bytes())
+        .and_then(|_| writer.write_all(b"\n"))
+        .and_then(|_| writer.flush())
+        .map_err(|e| format!("IPC write error: {e}"))?;
+    let mut resp_line = String::new();
+    let n = reader
+        .read_line(&mut resp_line)
+        .map_err(|e| format!("IPC read error: {e}"))?;
+    if n == 0 {
+        return Err("daemon closed connection".into());
+    }
+    let resp: IpcResponse =
+        serde_json::from_str(resp_line.trim()).map_err(|e| format!("IPC decode error: {e}"))?;
+    if resp.ok {
+        Ok(resp.text)
+    } else {
+        Err(resp.error)
+    }
+}
+
 /// Synchronous CLI session connected to the unified `openrosd serve` daemon via Unix socket.
 #[cfg(unix)]
 pub struct IpcCliSession {
@@ -2923,5 +3117,49 @@ impl CliSession for IpcCliSession {
         } else {
             Err(resp.error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_passwd_hash_never_double_hashes_pbkdf2() {
+        let mut pbkdf2_only = BTreeMap::new();
+        pbkdf2_only.insert(
+            "password".into(),
+            openros_auth::hash_password("SecretPass!1"),
+        );
+        assert_eq!(
+            ssh_passwd_hash_for_user(&pbkdf2_only),
+            "!",
+            "PBKDF2 password without ssh-hash must lock SSH instead of double-hashing"
+        );
+
+        let crypt = openros_auth::hash_linux_sha512_crypt("SecretPass!1");
+        let mut with_ssh_hash = pbkdf2_only.clone();
+        with_ssh_hash.insert("ssh-hash".into(), crypt.clone());
+        assert_eq!(ssh_passwd_hash_for_user(&with_ssh_hash), crypt);
+
+        let mut empty = BTreeMap::new();
+        empty.insert("password".into(), String::new());
+        assert_eq!(ssh_passwd_hash_for_user(&empty), "");
+    }
+
+    #[test]
+    fn event_scripts_block_user_management() {
+        assert!(script_touches_user_mgmt(
+            "/user add name=tes-lagi group=full password=x"
+        ));
+        assert!(script_touches_user_mgmt("user set admin group=read"));
+        assert!(script_touches_user_mgmt(
+            "/system identity print; /user/group set full policy=read"
+        ));
+        assert!(script_touches_user_mgmt("/user remove *1"));
+        assert!(!script_touches_user_mgmt("/system identity print"));
+        assert!(!script_touches_user_mgmt(
+            "/log info message=\"user login\""
+        ));
     }
 }

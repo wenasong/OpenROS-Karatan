@@ -434,6 +434,14 @@ pub trait CliSession {
         Vec::new()
     }
     fn execute_line(&mut self, line: &str) -> Result<String, String>;
+    /// Optional hook for streaming live progress during `/system package update ...`.
+    fn execute_package_update_stream(
+        &mut self,
+        _action: &str,
+        _stdout: &mut io::Stdout,
+    ) -> Option<io::Result<()>> {
+        None
+    }
 }
 
 struct LocalSession<'a, B: SystemBackend> {
@@ -472,6 +480,19 @@ impl<B: SystemBackend> CliSession for LocalSession<'_, B> {
     fn execute_line(&mut self, line: &str) -> Result<String, String> {
         let out = execute_cli_line(&mut self.vm, self.engine, &mut self.ctx, line, &self.user)?;
         Ok(out.text)
+    }
+
+    fn execute_package_update_stream(
+        &mut self,
+        action: &str,
+        stdout: &mut io::Stdout,
+    ) -> Option<io::Result<()>> {
+        Some(run_local_update_with_progress(
+            self.engine,
+            &self.user,
+            action,
+            stdout,
+        ))
     }
 }
 
@@ -1757,6 +1778,78 @@ pub fn run_interactive<B: SystemBackend>(engine: &mut Engine<B>, user: &str) -> 
     run_interactive_session(&mut session)
 }
 
+/// Execute `/system package update check-for-updates|download|install` directly against a
+/// local `Engine` while printing live progress updates to `stdout` (using `\r` on TTY).
+fn run_local_update_with_progress<B: SystemBackend>(
+    engine: &mut Engine<B>,
+    user: &str,
+    action: &str,
+    stdout: &mut io::Stdout,
+) -> io::Result<()> {
+    let is_tty = stdout.is_terminal();
+    let paths = engine.package_paths();
+    let mut st = engine.package_update_state();
+    let mut last_line = String::new();
+    let mut on_progress = |s: &openros_engine::packages::PackageUpdateState| {
+        if s.status != last_line {
+            last_line = s.status.clone();
+            if is_tty && s.status.starts_with("downloading:") {
+                let _ = write!(stdout, "\r  status: {}\x1b[K", s.status);
+            } else {
+                if is_tty && s.state == 0 {
+                    let _ = writeln!(stdout);
+                }
+                let _ = writeln!(stdout, "  status: {}", s.status);
+            }
+            let _ = stdout.flush();
+        }
+    };
+    if action == "check" {
+        match openros_engine::packages::check_for_updates_with_progress(&mut st, &mut on_progress) {
+            Ok(_) => {
+                let _ = engine.save_package_update_state(&st);
+                writeln!(
+                    stdout,
+                    "  installed-version: {}\n     latest-version: {}",
+                    st.installed_version, st.latest_version
+                )?;
+            }
+            Err(e) => {
+                let _ = engine.save_package_update_state(&st);
+                writeln!(stdout, "{RED_BOLD}error:{RESET} {e}")?;
+            }
+        }
+    } else {
+        let auto_install = action == "install";
+        let res = openros_engine::packages::download_update_with_progress(
+            &paths,
+            &mut st,
+            None,
+            &mut on_progress,
+        );
+        let _ = engine.save_package_update_state(&st);
+        if is_tty {
+            writeln!(stdout)?;
+        }
+        match res {
+            Ok(p) if auto_install => {
+                writeln!(stdout, "staged: {}", p.display())?;
+                match engine.execute("/system package update install", user) {
+                    Ok(out) => write!(stdout, "{}", out.text)?,
+                    Err(e) => writeln!(stdout, "{RED_BOLD}error:{RESET} {e}")?,
+                }
+            }
+            Ok(p) => {
+                writeln!(stdout, "staged: {}", p.display())?;
+            }
+            Err(e) => {
+                writeln!(stdout, "{RED_BOLD}error:{RESET} {e}")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn run_interactive_session<S: CliSession>(session: &mut S) -> io::Result<()> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
@@ -1819,6 +1912,16 @@ pub fn run_interactive_session<S: CliSession>(session: &mut S) -> io::Result<()>
                 }
                 if !trimmed.is_empty() {
                     let _ = rl.add_history_entry(trimmed);
+                }
+                if session.backend_label() != "mock"
+                    && let Some(action) = openros_engine::packages::parse_update_stream_action(
+                        trimmed,
+                        &session.current_context(),
+                    )
+                    && let Some(res) = session.execute_package_update_stream(action, &mut stdout)
+                {
+                    res?;
+                    continue;
                 }
                 if session.backend_label() != "mock"
                     && let Some((program, args)) =

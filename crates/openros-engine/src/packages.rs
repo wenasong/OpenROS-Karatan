@@ -13,9 +13,266 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+
+fn active_update_cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
+    static SLOT: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Register a cancellation flag for the currently running update/download job.
+/// Returns `false` if another update job is already active.
+pub fn begin_update_job(flag: Arc<AtomicBool>) -> bool {
+    let mut g = active_update_cancel_slot()
+        .lock()
+        .expect("update cancel slot poisoned");
+    if g.is_some() {
+        return false;
+    }
+    *g = Some(flag);
+    true
+}
+
+/// Signal the active update/download job (if any) to cancel. Returns `true` if a job was signaled.
+pub fn cancel_active_update_job() -> bool {
+    let g = active_update_cancel_slot()
+        .lock()
+        .expect("update cancel slot poisoned");
+    if let Some(flag) = g.as_ref() {
+        flag.store(true, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+/// Clear the active update job slot when the job finishes.
+pub fn finish_update_job() {
+    let mut g = active_update_cancel_slot()
+        .lock()
+        .expect("update cancel slot poisoned");
+    *g = None;
+}
+
+/// Returns `true` if a background update/download job is currently running.
+pub fn is_update_job_running() -> bool {
+    active_update_cancel_slot()
+        .lock()
+        .expect("update cancel slot poisoned")
+        .is_some()
+}
+
+/// RAII guard to ensure `finish_update_job()` runs on early return or panic.
+pub struct UpdateJobGuard;
+
+impl Drop for UpdateJobGuard {
+    fn drop(&mut self) {
+        finish_update_job();
+    }
+}
+
+/// Check if a CLI line (with optional navigation context) is a package update command
+/// that should emit live streaming progress (`"check"`, `"download"`, or `"install"`).
+pub fn parse_update_stream_action(line: &str, ctx: &[String]) -> Option<&'static str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !trimmed.starts_with('/') {
+        parts.extend(ctx.iter().cloned());
+    }
+    for tok in trimmed.split_whitespace() {
+        for seg in tok.trim_start_matches('/').split('/') {
+            if !seg.is_empty() {
+                parts.push(seg.to_ascii_lowercase());
+            }
+        }
+    }
+    if parts.len() != 4 {
+        return None;
+    }
+    if parts[0] == "system" && parts[1] == "package" && parts[2] == "update" {
+        return match parts[3].as_str() {
+            "check-for-updates" => Some("check"),
+            "download" => Some("download"),
+            "install" => Some("install"),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Format byte counts compactly for update progress status lines.
+pub fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Parse percentage (0..=100) from a status string like `"downloading: 42% (18.2 MiB / 43.1 MiB)"`.
+pub fn parse_status_percent(status: &str) -> Option<u8> {
+    let idx = status.find('%')?;
+    let before = &status[..idx];
+    let digits_rev: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits_rev.is_empty() {
+        return None;
+    }
+    let digits: String = digits_rev.chars().rev().collect();
+    let pct = digits.parse::<u16>().ok()?;
+    Some(pct.min(100) as u8)
+}
+
+/// Extract the final `Content-Length` header value from a curl `-D` dump file
+/// (correctly handling 301/302 redirect chains by taking the last occurrence).
+fn read_last_content_length(header_path: &Path) -> Option<u64> {
+    let text = fs::read_to_string(header_path).ok()?;
+    let mut last: Option<u64> = None;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(n) = v.trim().parse::<u64>()
+            && n > 0
+        {
+            last = Some(n);
+        }
+    }
+    last
+}
+
+/// Run `curl` to download `url` to `part_path`, polling file size and response headers every
+/// 250 ms to report live progress and support instant cancellation.
+fn run_curl_download_with_progress(
+    curl: &str,
+    state: &mut PackageUpdateState,
+    url: &str,
+    part_path: &Path,
+    label: &str,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(&PackageUpdateState),
+) -> Result<(), String> {
+    let header_path = part_path.with_extension("headers");
+    let _ = fs::remove_file(&header_path);
+    let _ = fs::remove_file(part_path);
+
+    let mut args = build_curl_common_args(state);
+    args.push("--max-time".into());
+    args.push("600".into());
+    args.push("-D".into());
+    args.push(header_path.to_string_lossy().to_string());
+    args.push("-o".into());
+    args.push(part_path.to_string_lossy().to_string());
+    args.push(url.to_string());
+
+    state.state = 2;
+    state.status = format!("connecting to download {label}...");
+    on_progress(state);
+
+    let mut child = Command::new(curl)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            let _ = fs::remove_file(&header_path);
+            format!("failed to run curl download: {e}")
+        })?;
+
+    let started = Instant::now();
+    let mut last_bytes: u64 = 0;
+    let mut total_bytes: Option<u64> = None;
+
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(part_path);
+            let _ = fs::remove_file(&header_path);
+            state.state = 0;
+            state.status = "Cancelled".into();
+            on_progress(state);
+            return Err("Cancelled".into());
+        }
+
+        match child.try_wait() {
+            Ok(Some(exit_status)) => {
+                let mut stderr = String::new();
+                if let Some(mut err_pipe) = child.stderr.take() {
+                    let _ = err_pipe.read_to_string(&mut stderr);
+                }
+                let _ = fs::remove_file(&header_path);
+                if !exit_status.success() {
+                    let _ = fs::remove_file(part_path);
+                    let err_msg = stderr.trim();
+                    state.status = format!("ERROR: download failed ({err_msg})");
+                    state.state = 1;
+                    on_progress(state);
+                    return Err(state.status.clone());
+                }
+                return Ok(());
+            }
+            Ok(None) => {
+                if total_bytes.is_none() {
+                    total_bytes = read_last_content_length(&header_path);
+                }
+                let cur_bytes = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+                let elapsed = started.elapsed().as_secs_f64().max(0.1);
+                let rate_bps = (cur_bytes as f64 / elapsed) as u64;
+                if cur_bytes > 0 || cur_bytes != last_bytes {
+                    last_bytes = cur_bytes;
+                    state.state = 2;
+                    state.status = if let Some(tot) = total_bytes.filter(|&t| t > 0) {
+                        let pct = ((cur_bytes.saturating_mul(100)) / tot).min(100);
+                        format!(
+                            "downloading: {pct}% ({} / {}, {}/s)",
+                            format_bytes(cur_bytes),
+                            format_bytes(tot),
+                            format_bytes(rate_bps)
+                        )
+                    } else {
+                        format!(
+                            "downloading: {} ({}/s)",
+                            format_bytes(cur_bytes),
+                            format_bytes(rate_bps)
+                        )
+                    };
+                    on_progress(state);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(part_path);
+                let _ = fs::remove_file(&header_path);
+                state.state = 1;
+                state.status = format!("ERROR: download failed ({e})");
+                on_progress(state);
+                return Err(state.status.clone());
+            }
+        }
+    }
+}
 
 fn sha256_file_hex(path: &Path) -> Result<String, String> {
     let mut file =
@@ -731,6 +988,15 @@ fn build_curl_common_args(state: &PackageUpdateState) -> Vec<String> {
 
 /// Query GitHub Releases (or `OPENROS_UPDATE_URL`) and update `state` in place.
 pub fn check_for_updates(state: &mut PackageUpdateState) -> Result<String, String> {
+    let mut noop = |_s: &PackageUpdateState| {};
+    check_for_updates_with_progress(state, &mut noop)
+}
+
+/// Query GitHub Releases (or `OPENROS_UPDATE_URL`) while emitting live status updates.
+pub fn check_for_updates_with_progress(
+    state: &mut PackageUpdateState,
+    on_progress: &mut dyn FnMut(&PackageUpdateState),
+) -> Result<String, String> {
     let curl = find_curl().ok_or("curl binary not found")?;
     let include_pre = matches!(state.channel.as_str(), "testing" | "development");
     let url = if let Ok(custom) = std::env::var("OPENROS_UPDATE_URL")
@@ -742,6 +1008,9 @@ pub fn check_for_updates(state: &mut PackageUpdateState) -> Result<String, Strin
     } else {
         format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
     };
+
+    state.status = "finding out latest version...".into();
+    on_progress(state);
 
     let mut args = build_curl_common_args(state);
     args.push("--max-time".into());
@@ -756,8 +1025,12 @@ pub fn check_for_updates(state: &mut PackageUpdateState) -> Result<String, Strin
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         state.status = format!("ERROR: could not check for updates ({stderr})");
         state.state = 0;
+        on_progress(state);
         return Err(state.status.clone());
     }
+
+    state.status = "parsing release metadata...".into();
+    on_progress(state);
 
     let val: serde_json::Value = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("invalid JSON from update server: {e}"))?;
@@ -836,6 +1109,7 @@ pub fn check_for_updates(state: &mut PackageUpdateState) -> Result<String, Strin
         state.state = 0;
         state.status = "System is already up to date".into();
     }
+    on_progress(state);
     Ok(state.status.clone())
 }
 
@@ -845,8 +1119,19 @@ pub fn download_update(
     paths: &PackagePaths,
     state: &mut PackageUpdateState,
 ) -> Result<PathBuf, String> {
+    let mut noop = |_s: &PackageUpdateState| {};
+    download_update_with_progress(paths, state, None, &mut noop)
+}
+
+/// Download the `.orospkg` archive with live progress callbacks and optional cancellation.
+pub fn download_update_with_progress(
+    paths: &PackagePaths,
+    state: &mut PackageUpdateState,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(&PackageUpdateState),
+) -> Result<PathBuf, String> {
     if state.download_url.is_empty() {
-        check_for_updates(state)?;
+        check_for_updates_with_progress(state, on_progress)?;
     }
     if state.download_url.is_empty() {
         return Err(
@@ -866,38 +1151,44 @@ pub fn download_update(
     };
     let final_path = paths.upgrade_dir.join(&asset_name);
     let part_path = paths.upgrade_dir.join(format!("{asset_name}.part"));
+    let dl_url = state.download_url.clone();
 
-    let mut args = build_curl_common_args(state);
-    args.push("--max-time".into());
-    args.push("600".into());
-    args.push("-o".into());
-    args.push(part_path.to_string_lossy().to_string());
-    args.push(state.download_url.clone());
-
-    let out = Command::new(curl)
-        .args(&args)
-        .output()
-        .map_err(|e| format!("failed to run curl download: {e}"))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&part_path);
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        state.status = format!("ERROR: download failed ({stderr})");
-        state.state = 1;
-        return Err(state.status.clone());
-    }
+    run_curl_download_with_progress(
+        curl,
+        state,
+        &dl_url,
+        &part_path,
+        &asset_name,
+        cancel,
+        on_progress,
+    )?;
 
     // Verify tar structure before finalizing
+    state.state = 2;
+    state.status = "verifying package archive...".into();
+    on_progress(state);
+
     let (manifest, entries) = inspect_orospkg_tar(&part_path).map_err(|e| {
         let _ = fs::remove_file(&part_path);
+        state.state = 1;
+        state.status = format!("ERROR: invalid .orospkg archive ({e})");
+        on_progress(state);
         format!("downloaded file is not a valid .orospkg archive: {e}")
     })?;
     if manifest.is_empty() || !entries.iter().any(|e| e == "manifest.env") {
         let _ = fs::remove_file(&part_path);
+        state.state = 1;
+        state.status = "ERROR: downloaded .orospkg is missing manifest.env".into();
+        on_progress(state);
         return Err("downloaded .orospkg is missing manifest.env".into());
     }
 
     // Verify SHA256 against SHA256SUMS if provided by the release
     if !state.sha256_url.is_empty() {
+        state.state = 2;
+        state.status = "verifying SHA256 checksum...".into();
+        on_progress(state);
+
         let mut s_args = build_curl_common_args(state);
         s_args.push("--max-time".into());
         s_args.push("30".into());
@@ -920,12 +1211,14 @@ pub fn download_update(
                     let _ = fs::remove_file(&part_path);
                     state.status = "ERROR: SHA256 verification failed".into();
                     state.state = 1;
+                    on_progress(state);
                     format!("SHA256 verification failed for {asset_name}: {e}")
                 })?;
                 if actual != expected {
                     let _ = fs::remove_file(&part_path);
                     state.status = "ERROR: SHA256 checksum mismatch".into();
                     state.state = 1;
+                    on_progress(state);
                     return Err(format!(
                         "SHA256 mismatch for {asset_name}: expected {expected}, got {actual}"
                     ));
@@ -955,6 +1248,7 @@ pub fn download_update(
     } else {
         "Downloaded, please reboot router to upgrade it".into()
     };
+    on_progress(state);
     Ok(final_path)
 }
 
@@ -981,8 +1275,20 @@ pub fn download_extra_package(
     state: &mut PackageUpdateState,
     pkg_name: &str,
 ) -> Result<PathBuf, String> {
+    let mut noop = |_s: &PackageUpdateState| {};
+    download_extra_package_with_progress(paths, state, pkg_name, None, &mut noop)
+}
+
+/// Download an optional extra `.orospkg` package with live progress callbacks and cancellation.
+pub fn download_extra_package_with_progress(
+    paths: &PackagePaths,
+    state: &mut PackageUpdateState,
+    pkg_name: &str,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(&PackageUpdateState),
+) -> Result<PathBuf, String> {
     if !state.extra_assets.contains_key(pkg_name) {
-        let _ = check_for_updates(state);
+        let _ = check_for_updates_with_progress(state, on_progress);
     }
     let Some((asset_name, dl_url)) = state.extra_assets.get(pkg_name).cloned() else {
         let avail: Vec<&str> = state.extra_assets.keys().map(String::as_str).collect();
@@ -1001,31 +1307,34 @@ pub fn download_extra_package(
     let final_path = paths.upgrade_dir.join(&asset_name);
     let part_path = paths.upgrade_dir.join(format!("{asset_name}.part"));
 
-    let mut args = build_curl_common_args(state);
-    args.push("--max-time".into());
-    args.push("600".into());
-    args.push("-o".into());
-    args.push(part_path.to_string_lossy().to_string());
-    args.push(dl_url);
+    run_curl_download_with_progress(
+        curl,
+        state,
+        &dl_url,
+        &part_path,
+        pkg_name,
+        cancel,
+        on_progress,
+    )?;
 
-    let out = Command::new(curl)
-        .args(&args)
-        .output()
-        .map_err(|e| format!("failed to run curl download: {e}"))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&part_path);
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!("download of '{pkg_name}' failed: {stderr}"));
-    }
+    state.state = 2;
+    state.status = format!("verifying extra package '{pkg_name}'...");
+    on_progress(state);
 
     let (manifest, entries) = inspect_orospkg_tar(&part_path).map_err(|e| {
         let _ = fs::remove_file(&part_path);
+        state.state = 0;
+        state.status = format!("ERROR: invalid extra package '{pkg_name}' ({e})");
+        on_progress(state);
         format!("downloaded file is not a valid .orospkg archive: {e}")
     })?;
     if manifest.get("KIND").map(String::as_str) != Some("extra")
         || !entries.iter().any(|e| e == "manifest.env")
     {
         let _ = fs::remove_file(&part_path);
+        state.state = 0;
+        state.status = format!("ERROR: '{pkg_name}' is not a valid extra package");
+        on_progress(state);
         return Err(format!(
             "downloaded archive for '{pkg_name}' is not a valid extra package"
         ));
@@ -1033,6 +1342,10 @@ pub fn download_extra_package(
 
     // Verify SHA256 against SHA256SUMS if available
     if !state.sha256_url.is_empty() {
+        state.state = 2;
+        state.status = format!("verifying SHA256 checksum for '{pkg_name}'...");
+        on_progress(state);
+
         let mut s_args = build_curl_common_args(state);
         s_args.push("--max-time".into());
         s_args.push("30".into());
@@ -1053,10 +1366,16 @@ pub fn download_extra_package(
             }) {
                 let actual = sha256_file_hex(&part_path).map_err(|e| {
                     let _ = fs::remove_file(&part_path);
+                    state.state = 0;
+                    state.status = format!("ERROR: SHA256 verification failed for '{pkg_name}'");
+                    on_progress(state);
                     format!("SHA256 verification failed for {asset_name}: {e}")
                 })?;
                 if actual != expected {
                     let _ = fs::remove_file(&part_path);
+                    state.state = 0;
+                    state.status = format!("ERROR: SHA256 mismatch for '{pkg_name}'");
+                    on_progress(state);
                     return Err(format!(
                         "SHA256 mismatch for {asset_name}: expected {expected}, got {actual}"
                     ));
@@ -1079,7 +1398,9 @@ pub fn download_extra_package(
 
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("failed to finalize {}: {e}", final_path.display()))?;
+    state.state = 0;
     state.status = format!("Downloaded extra package '{pkg_name}', reboot to install");
+    on_progress(state);
     Ok(final_path)
 }
 
