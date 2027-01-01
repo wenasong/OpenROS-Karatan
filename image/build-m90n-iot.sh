@@ -36,7 +36,7 @@ OUT="${ROOT}/build"
 NPROC="${NPROC:-$(nproc 2>/dev/null || echo 4)}"
 RUST_TARGET="${RUST_TARGET:-x86_64-unknown-linux-musl}"
 PKG_VERSION="${PKG_VERSION:-$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")}"
-PKG_VERSION="${PKG_VERSION:-0.8.10}"
+PKG_VERSION="${PKG_VERSION:-0.8.11}"
 RELEASE_SUFFIX="${RELEASE_SUFFIX:-WO}"
 RELEASE_VERSION="${RELEASE_VERSION:-${PKG_VERSION}${RELEASE_SUFFIX:+-${RELEASE_SUFFIX}}-${KERNEL_VERSION}}"
 

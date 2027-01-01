@@ -3,12 +3,12 @@
 # OpenROS-Karatan
 
 [![Fork Release](https://img.shields.io/badge/Latest%20Release-v0.8.1--WO--next--20261229-F27A35?style=for-the-badge)](https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229)
-[![Upstream Sync](https://img.shields.io/badge/Upstream-v0.8.10-2E7D32?style=for-the-badge)](https://github.com/dionipe/OpenROS-Rust/releases/latest)
+[![Upstream Sync](https://img.shields.io/badge/Upstream-v0.8.11-2E7D32?style=for-the-badge)](https://github.com/dionipe/OpenROS-Rust/releases/latest)
 [![Kernel](https://img.shields.io/badge/Kernel-Linux%20next--20261229%20(7.4.0)-1565C0?style=for-the-badge)](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tag/?h=next-20261229)
 [![Website](https://img.shields.io/badge/Upstream%20Website-dionipe.github.io%2FOpenROS--Rust-546E7A?style=for-the-badge)](https://dionipe.github.io/OpenROS-Rust)
 [![Documentation](https://img.shields.io/badge/Upstream%20Docs-docs.html-1F1917?style=for-the-badge)](https://dionipe.github.io/OpenROS-Rust/docs.html)
 
-**OpenROS-Karatan** is a hardware-focused fork of **[`dionipe/OpenROS-Rust`](https://github.com/dionipe/OpenROS-Rust)** (synced to upstream **`v0.8.10`**, `01b3667`) written in memory-safe **Rust** (`#![forbid(unsafe_code)]`) targeting **Linux `next-20261229` (`7.4.0-next-20261229`)**. It adds **FTLC `0.5.10`** default static native helpers, **pure-Rust I2C/SMBus tooling & M.2 WWAN slot power control**, **4G/5G cellular WWAN modem support** (`Sierra Wireless EM7430`, `Dell DW5821e`, 5G PCIe MHI/USB), and a dedicated bare-metal **Lenovo ThinkCentre M90n-1 Nano IoT** profile while preserving full RouterOS-compatible UX, WinBox 4, WebFig/REST, upstream security hardening ([SECURITY.md](SECURITY.md)), and MIT attribution ([LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+**OpenROS-Karatan** is a hardware-focused fork of **[`dionipe/OpenROS-Rust`](https://github.com/dionipe/OpenROS-Rust)** (synced to upstream **`v0.8.11`**, `5d4b815` — which merged our FTLC, I2C/SMBus, 4G/5G WWAN &amp; Lenovo M90n-1 IoT work in [PR #28](https://github.com/dionipe/OpenROS-Rust/pull/28)) written in memory-safe **Rust** (`#![forbid(unsafe_code)]`) targeting **Linux `next-20261229` (`7.4.0-next-20261229`)**. It provides **FTLC `0.5.10`** default static native helpers, **pure-Rust I2C/SMBus tooling &amp; M.2 WWAN slot power control**, **4G/5G cellular WWAN modem support** (`Sierra Wireless EM7430`, `Dell DW5821e`, 5G PCIe MHI/USB), a dedicated bare-metal **Lenovo ThinkCentre M90n-1 Nano IoT** profile, and `-WO-[KERNEL]` `linux-next` release builds while preserving full RouterOS-compatible UX, WinBox 4, WebFig/REST, upstream security hardening ([SECURITY.md](SECURITY.md)), and MIT attribution ([LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 > **Quick Links**
 > - **OpenROS-Karatan Releases (`-WO-[KERNEL]` ISO / USB IMG / `.orospkg`)**: https://github.com/wenasong/OpenROS-Karatan/releases/latest
@@ -27,11 +27,11 @@
 
 ---
 
-## Fork Changes vs Upstream (`dionipe/OpenROS-Rust` `v0.8.10`)
+## Fork Changes vs Upstream (`dionipe/OpenROS-Rust` `v0.8.11`)
 
-All OpenROS-Karatan additions sit cleanly alongside upstream **`v0.8.10`** (`01b3667`) while keeping `[workspace.lints.rust] unsafe_code = "forbid"` intact across all 18 Rust workspace crates:
+Core FTLC, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN, Lenovo M90n-1 IoT, and rootless SBOM cache features were **merged upstream into `dionipe/OpenROS-Rust` `v0.8.11`** (`5d4b815`, [PR #28](https://github.com/dionipe/OpenROS-Rust/pull/28) by `@wenasong`). **OpenROS-Karatan** builds on upstream **`v0.8.11`** with **`linux-next` (`next-20261229`)** as default kernel, `-WO-[KERNEL]` release builds, CI FTLC verification, and dedicated fork documentation while keeping `[workspace.lints.rust] unsafe_code = "forbid"` intact across all 18 Rust workspace crates:
 
-### A. FTLC `0.5.10` Default Native Helpers & Benchmarks (`1b083ca`)
+### A. FTLC `0.5.10` Default Native Helpers & Benchmarks (`1b083ca`, merged upstream in PR #28)
 
 Because the Rust workspace enforces `#![forbid(unsafe_code)]`, the 4 kernel-boundary raw-socket and TAP helpers live in `native/` (`openros-romon-tx` incl. persistent `RomonTxPool` `--stream` worker mode in `crates/openros-daemons/src/romon.rs`, `openros-romon-rx`, `openros-torch-cap` as the default `/tool/torch` PCAP capture backend with automatic `tcpdump` fallback in `crates/openros-daemons/src/torch.rs`, and `openros-rawio` for VRRP/L2/EoIP) and are compiled by default with **[FTLC](https://github.com/rysana-os/ftlc)** via `native/build-ftlc.sh` (auto-fallback: `OPENROS_CC` → `ftlc` → `musl-gcc` → `gcc` → `clang`), with a dedicated `native-helpers-ftlc` job in `.github/workflows/ci.yml`.
 
@@ -48,7 +48,7 @@ Verified measurements from `bash native/bench-ftlc.sh` (`build/ftlc-bench.json`,
 
 See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integration, compiler scope, and FTLC installation steps.
 
-### B. Pure-Rust Linux I2C/SMBus Tooling & M.2 WWAN Slot Power Control (`187a3d6`)
+### B. Pure-Rust Linux I2C/SMBus Tooling & M.2 WWAN Slot Power Control (`187a3d6`, merged upstream in PR #28)
 
 - **Pure-Rust `i2cdev 0.6` (`crates/openros-sys/src/i2c.rs`)**: Zero `unsafe` in the workspace (`#![forbid(unsafe_code)]`), providing `i2cdetect`/`i2cget`/`i2cset`/`i2cdump` equivalents plus M.2 GPIO expander power control via `/system i2c print|scan|get|set|dump|m2-power`.
 - **RBAC & REST**: Action-aware RBAC keeps `print`/`scan`/`get`/`dump`/`m2-power action=discover|status` read-only while requiring `Policy::Write` for `set` and mutating `m2-power` actions (`on`/`off`/`save`/`persist=yes`). Exposed via REST (`GET /rest/system/i2c`, `POST /rest/system/i2c/set`, `GET /rest/system/health`, `POST /rest/exec`, with `v0.8.8` HTTP `GET` read-only enforcement).
@@ -68,7 +68,7 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 /system i2c m2-power action=on profile=custom bus=0 address=0x20 output-reg=0x01 mask=0x04 value=0x04 pci-rescan=yes persist=yes
 ```
 
-### C. 4G/5G Cellular WWAN Support & Drivers (`187a3d6`, `311d5a3`)
+### C. 4G/5G Cellular WWAN Support & Drivers (`187a3d6`, `311d5a3`, merged upstream in PR #28)
 
 - **Pure-Rust WWAN Engine (`crates/openros-sys/src/wwan.rs`)**: Discovers USB & PCIe modems across sysfs, exposes `/interface lte print|monitor|set|enable|disable|fcc-unlock|m2-power-on` and `/interface lte apn print|add|set|remove` (with protected built-in `default` APN profile, secret-field redaction on APN `password`, and `405` HTTP `GET` guards on `fcc-unlock`/`m2-power-on`), and stages `qmicli`, `mbimcli`, `usb_modeswitch`, and `qmi-proxy`/`mbim-proxy` automatically into the rootfs in `image/build.sh` and `image/build-m90n-iot.sh`.
 - **Built-in (`=y`) Linux `next-20261229` Modem Coverage**:
@@ -86,7 +86,7 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 /interface lte monitor lte1
 ```
 
-### D. Lenovo ThinkCentre M90n-1 Nano IoT Bare-Metal Profile (`311d5a3`)
+### D. Lenovo ThinkCentre M90n-1 Nano IoT Bare-Metal Profile (`311d5a3`, merged upstream in PR #28)
 
 - Dedicated build pipeline (`image/build-m90n-iot.sh`, `image/m90n-iot/*`) targeting fanless Whiskey Lake-U **Lenovo ThinkCentre M90n-1 Nano IoT** (`11AH`/`11AJ`/`11AM`/`11AS`) with a monolithic **`CONFIG_MODULES=n`** kernel (`7.4.0-next-20261229-openros-m90n-iot`).
 - Built-in drivers for **Intel I219-LM** (`e1000e`), **Realtek RTL8111H & RTL8125B** (`r8169` + `rtl_nic` firmware), **SE30 IO Box 2× RTL8153B** (`r8152`), dual **M.2 NVMe** (`nvme` + `nvme_hwmon`), dual front **RS-232** (`ttyS0`/`ttyS1`), fanless thermal (`coretemp`/`int340x_thermal`), Intel TCO watchdog, discrete TPM 2.0, I2C/SMBus GPIO expanders, and 4G/5G WWAN modems.
@@ -95,8 +95,8 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 ### E. `linux-next` (`next-20261229`) Kernel & `-WO-[KERNEL]` Release Numbering (`311d5a3`)
 
-- Tracks upstream `Cargo.toml` version (`0.8.10`) and stamps release artifacts using `RELEASE_SUFFIX=WO` + `KERNEL_VERSION=next-20261229` → **`0.8.10-WO-next-20261229`** on fresh builds (embedded in `/etc/openros/release` and `.orospkg` `manifest.env`), while preserving numeric `KERNEL_VERSION=<X.Y.Z>` overrides (`cdn.kernel.org`) and rootless SBOM generation in `scripts/cve_kev_audit.py` (`OPENROS_RUST_CACHE` fallback).
-- Latest published & verified release artifacts (**[`v0.8.1-WO-next-20261229`](https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229)**, `build/SHA256SUMS` & `build/SHA256SUMS.m90n-iot`):
+- Tracks upstream `Cargo.toml` version (`0.8.11`) and stamps release artifacts using `RELEASE_SUFFIX=WO` + `KERNEL_VERSION=next-20261229` → **`0.8.11-WO-next-20261229`** on fresh builds (embedded in `/etc/openros/release` and `.orospkg` `manifest.env`), while preserving numeric `KERNEL_VERSION=<X.Y.Z>` overrides (`cdn.kernel.org`) and rootless SBOM generation in `scripts/cve_kev_audit.py` (`OPENROS_RUST_CACHE` fallback).
+- Latest published & verified prebuilt release artifacts (**[`v0.8.1-WO-next-20261229`](https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229)**, `build/SHA256SUMS` & `build/SHA256SUMS.m90n-iot`):
 
 | Profile | Artifact | Size | SHA-256 |
 | --- | --- | ---: | --- |
@@ -109,7 +109,14 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 ---
 
-## Upstream Changelog (`dionipe/OpenROS-Rust` `v0.6.x`–`v0.8.10`)
+## Upstream Changelog (`dionipe/OpenROS-Rust` `v0.6.x`–`v0.8.11`)
+
+- **FTLC Native Helpers, Pure-Rust I2C/SMBus & M.2 Power, 4G/5G WWAN & Lenovo M90n-1 IoT Profile (`v0.8.11`, Package-Only — PR [#28](https://github.com/dionipe/OpenROS-Rust/pull/28), by @wenasong)**:
+  - **FTLC Default Native Helper Pipeline**: Added `native/build-ftlc.sh` / `bench-ftlc.sh` (fallback `ftlc` → `musl-gcc` → `gcc` → `clang`) compiling `openros-romon-tx`, `openros-romon-rx`, `openros-torch-cap`, and `openros-rawio` into static ELF binaries with zero external dependencies.
+  - **Pure-Rust I2C/SMBus & M.2 Power Control**: Added `openros-sys::i2c` (`i2cdev 0.6`, zero `unsafe`), `/system i2c print|scan|get|set|dump|m2-power`, SMBus/hwmon/JC42 sensors in `/system health print`, and boot-time M.2 slot power recovery in `openrosd boot-init`.
+  - **4G/5G WWAN Support**: Added `openros-sys::wwan` + `/interface lte` & `/interface lte apn` (including Sierra EM7430 and Dell DW5821e / Foxconn T77W968), HTTP `GET` guards for `fcc-unlock`/`m2-power-on`, APN `password` redaction, kernel driver config, and optional `qmicli`/`mbimcli`/`usb_modeswitch` bundling.
+  - **Lenovo ThinkCentre M90n-1 Nano IoT Bare-Metal Profile**: Added `image/build-m90n-iot.sh` and `image/m90n-iot/*` (monolithic kernel, Hybrid BIOS/UEFI ISO, USB installer, `.orospkg`).
+  - **Rootless Audit Cache Fallback**: Fixed `OPENROS_RUST_CACHE` fallback in `scripts/cve_kev_audit.py`.
 
 - **Live Package Update Progress & Cancel (`v0.8.10`, Package-Only)**:
   - **Engine (`openros-engine::packages`)**: Non-blocking `curl` polling with `Content-Length`, bytes downloaded, percentage, speed (`MiB/s`), archive/SHA256 verification states, and global active-job cancellation (`Cancel` / `Ctrl+C`).
@@ -287,7 +294,7 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 
 ```text
 OpenROS-Karatan/
-├── Cargo.toml                    # Cargo workspace (v0.8.10, unsafe_code = "forbid")
+├── Cargo.toml                    # Cargo workspace (v0.8.11, unsafe_code = "forbid")
 ├── crates/
 │   ├── openros-model/            # Typed RouterOS values, menu registry (incl. system/i2c, interface/lte), 7.24.8 schema loader
 │   ├── openros-sys/              # OS backend trait & native Linux next-20261229 Netlink/sysfs/i2cdev/WWAN backend
@@ -326,7 +333,7 @@ OpenROS-Karatan/
     ├── initramfs-init            # BusyBox initramfs: atomic .orospkg upgrade/rollback + adaptive tmpfs/zram + OverlayFS
     ├── isolinux.cfg              # BIOS bootloader configuration
     ├── grub.cfg                  # UEFI bootloader configuration
-    ├── build.sh                  # Generic hybrid BIOS/UEFI ISO + base .orospkg builder (0.8.10-WO-next-20261229)
+    ├── build.sh                  # Generic hybrid BIOS/UEFI ISO + base .orospkg builder (0.8.11-WO-next-20261229)
     ├── build-m90n-iot.sh         # Dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + USB .img builder
     ├── m90n-iot/                 # M90n-1 IoT monolithic kernel config, GRUB/ISOLINUX, initramfs & NVMe installer
     ├── build-extra-pkg.sh        # Reusable single extra package (.orospkg) builder
@@ -360,9 +367,9 @@ Start the RouterOS Binary API server on loopback (default `127.0.0.1:8728`):
 cargo run -p openrosd -- rosapi --listen 127.0.0.1:8728
 ```
 
-## Building a Linux `next-20261229` Image & Packages (`0.8.10-WO-next-20261229`)
+## Building a Linux `next-20261229` Image & Packages (`0.8.11-WO-next-20261229`)
 
-`image/build.sh` and `image/build-m90n-iot.sh` follow upstream `Cargo.toml` versioning (`0.8.10`) with the release suffix **`-WO-<KERNEL_VERSION>`** (`RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.10-WO-next-20261229`**). By default both scripts fetch `linux-next` (`https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz`, building kernel `7.4.0-next-20261229`); pass `KERNEL_VERSION=<X.Y.Z>` (e.g., `KERNEL_VERSION=7.3.1`) to override with a numeric `cdn.kernel.org` release tarball.
+`image/build.sh` and `image/build-m90n-iot.sh` follow upstream `Cargo.toml` versioning (`0.8.11`) with the release suffix **`-WO-<KERNEL_VERSION>`** (`RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.11-WO-next-20261229`**). By default both scripts fetch `linux-next` (`https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz`, building kernel `7.4.0-next-20261229`); pass `KERNEL_VERSION=<X.Y.Z>` (e.g., `KERNEL_VERSION=7.3.1`) to override with a numeric `cdn.kernel.org` release tarball.
 
 `image/build.sh` automatically compiles the four native static helpers in `native/` into `/sbin/` via `native/build-ftlc.sh`, using **FTLC** by default (`OPENROS_CC` → `ftlc` → `$HOME/.ftlc/bin/ftlc` → `$HOME/.local/bin/ftlc` → `musl-gcc` → `gcc` → `clang`). If `ftlc` is not installed on the build host, it falls back cleanly to `musl-gcc`, `gcc`, or `clang` (see [docs/FTLC.md](docs/FTLC.md) for FTLC installation and compiler options).
 
@@ -379,7 +386,7 @@ bash native/bench-ftlc.sh
 On a Linux x86_64 host (or WSL2):
 
 ```bash
-# Build generic hybrid BIOS/UEFI ISO + core .orospkg with Linux next-20261229 (0.8.10-WO-next-20261229)
+# Build generic hybrid BIOS/UEFI ISO + core .orospkg with Linux next-20261229 (0.8.11-WO-next-20261229)
 sudo bash image/build.sh
 
 # Build dedicated Lenovo ThinkCentre M90n-1 Nano IoT ISO + direct-flash USB .img/.img.xz + .orospkg
@@ -397,7 +404,7 @@ sudo bash image/build-all-extra-pkgs.sh
 sudo bash image/build-all-extra-pkgs.sh extra-tools iot user-manager
 ```
 
-Outputs are written to `build/` with verified checksums in `build/SHA256SUMS` and `build/SHA256SUMS.m90n-iot` (where `<release>` defaults to `0.8.10-WO-next-20261229`):
+Outputs are written to `build/` with verified checksums in `build/SHA256SUMS` and `build/SHA256SUMS.m90n-iot` (where `<release>` defaults to `0.8.11-WO-next-20261229`):
 - `build/openros-rust-<release>-x86_64.iso` — Bootable generic hybrid BIOS/UEFI ISO
 - `build/openros-rust-<release>-x86_64.orospkg` — Generic base system in-place upgrade archive
 - `build/openros-karatan-m90n-iot-<release>-x86_64.iso` — Lenovo ThinkCentre M90n-1 Nano IoT hybrid BIOS/UEFI ISO

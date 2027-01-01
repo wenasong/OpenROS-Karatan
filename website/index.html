@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpenROS-Karatan — Router OS open-source, ditulis dengan Rust (Upstream v0.8.10)</title>
-  <meta name="description" content="OpenROS-Karatan (fork OpenROS-Rust v0.8.10): Router OS Rust dengan Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), dan Lenovo M90n-1 Nano IoT." />
+  <title>OpenROS-Karatan — Router OS open-source, ditulis dengan Rust (Upstream v0.8.11)</title>
+  <meta name="description" content="OpenROS-Karatan (fork OpenROS-Rust v0.8.11): Router OS Rust dengan Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), dan Lenovo M90n-1 Nano IoT." />
   <meta name="theme-color" content="#15100E" />
 
   <!-- Open Graph & Social Preview (Branding/Preview media sosial.png) -->
   <meta property="og:type" content="website" />
   <meta property="og:title" content="OpenROS-Karatan — Router OS open-source, ditulis dengan Rust" />
-  <meta property="og:description" content="Fork OpenROS-Rust v0.8.10 dengan Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, dan Lenovo M90n-1 IoT." />
+  <meta property="og:description" content="Fork OpenROS-Rust v0.8.11 dengan Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, dan Lenovo M90n-1 IoT." />
   <meta property="og:url" content="https://github.com/wenasong/OpenROS-Karatan" />
   <meta property="og:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="OpenROS-Karatan — Router OS open-source, ditulis dengan Rust" />
-  <meta name="twitter:description" content="Fork OpenROS-Rust v0.8.10 dengan Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, dan Lenovo M90n-1 IoT." />
+  <meta name="twitter:description" content="Fork OpenROS-Rust v0.8.11 dengan Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, dan Lenovo M90n-1 IoT." />
   <meta name="twitter:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
 
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -615,7 +615,7 @@
     <!-- Hero Section -->
     <section class="hero">
       <div class="wrap">
-        <a class="version-pill" id="hero-version-pill" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener">v0.8.1-WO-next-20261229 · Upstream v0.8.10</a>
+        <a class="version-pill" id="hero-version-pill" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener">v0.8.1-WO-next-20261229 · Upstream v0.8.11</a>
 
         <h1>
           Router OS open-source,<br />
@@ -623,7 +623,7 @@
         </h1>
 
         <p class="hero-sub">
-          Fork hardware dari OpenROS-Rust (upstream <strong>v0.8.10</strong>) dengan kernel <strong>Linux <code>next-20261229</code></strong>,
+          Fork hardware dari OpenROS-Rust (upstream <strong>v0.8.11</strong> — PR #28 merged) dengan kernel <strong>Linux <code>next-20261229</code></strong>,
           helper statis <strong>FTLC 0.5.10</strong>, <strong>I2C/SMBus M.2 power</strong> murni Rust, modem <strong>4G/5G WWAN</strong>
           (EM7430/DW5821e), dan profil bare-metal <strong>Lenovo M90n-1 Nano IoT</strong> — lengkap dengan WebFig, WinBox 4, BGP BIRD 3, &amp; MPLS FRR.
         </p>
@@ -678,7 +678,7 @@
             <p>WebFig lengkap dengan Terminal PTY live, live package update progress/Cancel (<code>v0.8.10</code>), portal <code>/graphs/</code> &amp; <code>/userman</code>, Proxy-LB HAProxy, dan Container OCI (crun).</p>
           </article>
           <article class="feature-card">
-            <h3>Security Hardening v0.8.10 &amp; SBOM/KEV</h3>
+            <h3>Security Hardening v0.8.11 &amp; SBOM/KEV</h3>
             <p>Nol plaintext password (PBKDF2 + EC-SRP5), console <code>--login</code>, SSH host keys persisten, REST <code>GET</code> read-only <code>405</code>, event-script lockdown, SFP DDM, CycloneDX SBOM, &amp; audit live OSV/CISA KEV.</p>
           </article>
         </div>
@@ -707,7 +707,7 @@
       <div class="wrap">
         <div class="upgrade-box">
           <div class="upgrade-hdr">
-            <h2>Upgrade tanpa kehilangan konfigurasi (Live Progress &amp; Cancel <code>v0.8.10</code>)</h2>
+            <h2>Upgrade tanpa kehilangan konfigurasi (Live Progress &amp; Cancel <code>v0.8.10+</code>)</h2>
             <button class="copy-btn" type="button" onclick="copyUpgradeCmd(this)">Salin perintah</button>
           </div>
           <pre class="cli-block" id="upgrade-cli">/system package update check-for-updates
@@ -719,7 +719,7 @@
     <!-- Releases & Modular Extra Packages -->
     <section class="section" id="rilis">
       <div class="wrap">
-        <h2 class="section-title">Rilis &amp; Paket (<span id="release-ver-label">v0.8.1-WO-next-20261229</span> · Upstream v0.8.10)</h2>
+        <h2 class="section-title">Rilis &amp; Paket (<span id="release-ver-label">v0.8.1-WO-next-20261229</span> · Upstream v0.8.11)</h2>
         <div class="release-grid">
           <div class="release-card">
             <div>
@@ -752,7 +752,7 @@
           <div class="release-card">
             <div>
               <h3>Paket Upgrade Core (.orospkg)</h3>
-              <p>Arsip upgrade atomik untuk router yang sudah terinstal (memperbarui kernel, initramfs, dan rootfs). Build dari source saat ini menghasilkan <code>0.8.10-WO-next-20261229</code>.</p>
+              <p>Arsip upgrade atomik untuk router yang sudah terinstal (memperbarui kernel, initramfs, dan rootfs). Build dari source saat ini menghasilkan <code>0.8.11-WO-next-20261229</code>.</p>
             </div>
             <div>
               <div class="release-meta" id="pkg-name">openros-rust-0.8.1-WO-next-20261229-x86_64.orospkg</div>
@@ -767,7 +767,7 @@
         <div class="release-card" style="margin-top:18px">
           <div>
             <h3>Paket Ekstra Modular (OverlayFS) &amp; Upstream Cloud Image (.qcow2)</h3>
-            <p>Pasang fitur tambahan secara terpisah lewat <code>/system package update download package=&lt;nama&gt;</code> atau unduh dari rilis upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">OpenROS-Rust v0.8.10</a> (termasuk Cloud Image <code>.qcow2</code> Proxmox/KVM — lihat <a href="docs.html#cloud-init">panduan Cloud-Init</a>):</p>
+            <p>Pasang fitur tambahan secara terpisah lewat <code>/system package update download package=&lt;nama&gt;</code> atau unduh dari rilis upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">OpenROS-Rust v0.8.11</a> (termasuk Cloud Image <code>.qcow2</code> Proxmox/KVM — lihat <a href="docs.html#cloud-init">panduan Cloud-Init</a>):</p>
             <div class="pkg-chips" id="extra-pkg-chips">
               <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">container</a>
               <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">user-manager</a>
@@ -1109,7 +1109,7 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
         const rel = await res.json();
         const tag = rel.tag_name;
         if (!tag) return;
-        document.getElementById("hero-version-pill").textContent = tag + " · Upstream v0.8.10";
+        document.getElementById("hero-version-pill").textContent = tag + " · Upstream v0.8.11";
         document.getElementById("hero-dl-btn").textContent = "Unduh " + tag;
         document.getElementById("release-ver-label").textContent = tag;
         if (rel.html_url) {

@@ -40,9 +40,9 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 
 ### Instalasi Cloud Image (`.qcow2` + Cloud-Init — Proxmox VE / IDVE / KVM)
 
-OpenROS-Rust menyediakan image cloud siap pakai (`openros-rust-0.8.10-x86_64.qcow2` atau build fork `0.8.10-WO-next-20261229`, Hybrid BIOS + UEFI, dilengkapi **QEMU Guest Agent** dan auto-resize partisi `/rw`):
+OpenROS-Rust menyediakan image cloud siap pakai (`openros-rust-0.8.11-x86_64.qcow2` atau build fork `0.8.11-WO-next-20261229`, Hybrid BIOS + UEFI, dilengkapi **QEMU Guest Agent** dan auto-resize partisi `/rw`):
 
-1. Unduh `openros-rust-0.8.10-x86_64.qcow2` dari halaman [GitHub Releases](https://github.com/dionipe/OpenROS-Rust/releases/latest) dan impor sebagai disk VM di **Proxmox VE**, **IDVE**, **KVM/QEMU**, atau **OpenStack**.
+1. Unduh `openros-rust-0.8.11-x86_64.qcow2` dari halaman [GitHub Releases](https://github.com/dionipe/OpenROS-Rust/releases/latest) dan impor sebagai disk VM di **Proxmox VE**, **IDVE**, **KVM/QEMU**, atau **OpenStack**.
 2. Pasang drive **Cloud-Init (`cidata` / `config-2`)** dan atur hostname, user, password, SSH public key, serta konfigurasi IP statis / DHCP (mendukung Cloud-Init v1 maupun Netplan v2). Jika tidak ada konfigurasi IP, DHCP Client otomatis aktif di `ether1`.
 3. Boot VM — akses SSH (menggunakan password maupun SSH key) dan WebFig langsung aktif sesuai parameter Cloud-Init.
 4. **Catatan Login WinBox 4 pada Cloud-Init (`$6$` hash)**:
@@ -287,7 +287,7 @@ Mulai **`v0.8.10`**, perintah `/system package update` menampilkan progres unduh
 /system package update cancel
 
 # Upgrade offline: upload .orospkg via SCP/SFTP ke /files/ (atau WinBox/WebFig Files)
-# scp openros-rust-0.8.10-WO-next-20261229-x86_64.orospkg admin@<IP-ROUTER>:/files/
+# scp openros-rust-0.8.11-WO-next-20261229-x86_64.orospkg admin@<IP-ROUTER>:/files/
 /system package upgrade
 /system reboot
 
@@ -382,7 +382,9 @@ curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/j
 
 ---
 
-## 11. Security Hardening, Adaptive Memory, RoMON, Embedded SBOM, CVE / CISA KEV & Portal Web (v0.8.10)
+## 11. Security Hardening, Adaptive Memory, RoMON, Embedded SBOM, CVE / CISA KEV & Portal Web (v0.8.11)
+
+- **FTLC Native Helpers, Pure-Rust I2C/SMBus & M.2 Power, 4G/5G WWAN & Lenovo M90n-1 IoT Profile (`v0.8.11` — PR [#28](https://github.com/dionipe/OpenROS-Rust/pull/28), oleh @wenasong)**: Resmi tergabung ke upstream — mencakup pipeline default helper statis FTLC (`native/build-ftlc.sh` / `bench-ftlc.sh`), `openros-sys::i2c` (`/system i2c` + M.2 power replay saat `boot-init` + SMBus `/system health`), `openros-sys::wwan` (`/interface lte` & `apn`, EM7430/DW5821e/5G MHI, HTTP `GET` guard `fcc-unlock`/`m2-power-on`, redaksi `password` APN, staging `qmicli`/`mbimcli`/`usb_modeswitch`), profil bare-metal Lenovo ThinkCentre M90n-1 Nano IoT (`image/build-m90n-iot.sh`), dan perbaikan fallback cache rootless `OPENROS_RUST_CACHE` di `scripts/cve_kev_audit.py`.
 
 - **Live Package Update Progress & Cancel (`v0.8.10`)**: Progres unduhan paket secara real-time (`Content-Length`, persentase, kecepatan `MiB/s`, verifikasi SHA-256) beserta tombol **Cancel** (`Ctrl+C`) pada CLI/SSH/PTY, WinBox 4 (`[24, 24]`), dan WebFig (`System → Packages → Check For Updates`, `/rest/system/package/update/{status,action}`).
 
@@ -481,9 +483,9 @@ Untuk panduan instalasi FTLC, referensi lengkap CLI/flag, integrasi CI, tabel be
 
 ---
 
-## 13. Image Khusus Lenovo ThinkCentre M90n-1 Nano IoT (ISO & USB Installer — `0.8.10-WO-next-20261229`)
+## 13. Image Khusus Lenovo ThinkCentre M90n-1 Nano IoT (ISO & USB Installer — `0.8.11-WO-next-20261229`)
 
-Tersedia profil build bare-metal khusus **Lenovo ThinkCentre M90n-1 Nano IoT** (Whiskey Lake-U fanless) melalui `bash image/build-m90n-iot.sh` dengan penomoran rilis **`<upstream>-WO-<kernel>`** (build terbaru menghasilkan **`0.8.10-WO-next-20261229`**; rilis terpublikasi terakhir: `v0.8.1-WO-next-20261229`) yang menghasilkan Hybrid BIOS/UEFI **ISO**, image **Direct-Flash USB** GPT UEFI (`-usb.img` / `-usb.img.xz`), dan paket upgrade **`.orospkg`**:
+Tersedia profil build bare-metal khusus **Lenovo ThinkCentre M90n-1 Nano IoT** (Whiskey Lake-U fanless) melalui `bash image/build-m90n-iot.sh` dengan penomoran rilis **`<upstream>-WO-<kernel>`** (build terbaru menghasilkan **`0.8.11-WO-next-20261229`**; rilis terpublikasi terakhir: `v0.8.1-WO-next-20261229`) yang menghasilkan Hybrid BIOS/UEFI **ISO**, image **Direct-Flash USB** GPT UEFI (`-usb.img` / `-usb.img.xz`), dan paket upgrade **`.orospkg`**:
 
 - **Kernel Linux `7.4.0-next-20261229-openros-m90n-iot` (`linux-next`) monolitik (`CONFIG_MODULES=n`)**: diunduh otomatis dari snapshot `git.kernel.org` (`linux-next-next-20261229.tar.gz`; dapat di-override dengan `KERNEL_VERSION=<X.Y.Z>` untuk rilis numerik `cdn.kernel.org`), mencakup driver built-in Intel I219-LM (`e1000e`), Realtek RTL8111H + RTL8125B (`r8169` + firmware `rtl_nic`), SE30 IO Box 2× RTL8153B (`r8152`), M.2 NVMe (`nvme` + `nvme_hwmon`), USB 3.2 UAS, dual RS-232 (`ttyS0`/`ttyS1`), UEFI GOP, sensor termal fanless (`coretemp`, `int340x_thermal`), I2C/SMBus (`CONFIG_I2C_CHARDEV=y`, `CONFIG_I2C_SMBUS=y`, `i2c_i801`), modem 4G/5G WWAN (`EM7430`, `DW5821e`, PCIe MHI/IOSM/T7XX), Intel TCO watchdog, TPM 2.0, dan akselerasi kripto AES-NI/AVX2.
 - **Installer NVMe Interaktif (`/sbin/openros-m90n-install`)**: memilih SSD M.2 internal (`/dev/nvme0n1` / `/dev/nvme1n1`) sambil melindungi flashdisk USB aktif dari penimpaan.
