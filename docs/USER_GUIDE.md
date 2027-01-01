@@ -10,7 +10,7 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 
 | Layanan | Port | Keterangan |
 |---|---|---|
-| **SSH & SFTP/SCP** | `22/tcp` | Console CLI interaktif + transfer file via SCP/SFTP |
+| **SSH & SFTP/SCP** | `22/tcp` | Console CLI interaktif + transfer file via SCP/SFTP (host keys Dropbear persisten di `/rw/etc/dropbear`) |
 | **WebFig & REST API (HTTP)** | `80/tcp` | Antarmuka web (`/webfig/`) dan endpoint `/rest/*` |
 | **WebFig & REST API (HTTPS)** | `443/tcp` | TLS self-signed otomatis + SSTP duplex tunnel |
 | **WinBox 4** | `8291/tcp` | Protokol EC-SRP5 + M2 TLV kompatibel WinBox 4 |
@@ -19,7 +19,7 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 | **CAPsMAN (CAPWAP)** | `5246/udp`, `5247/udp` | Control & Data listener saat `CAPsMAN → Manager` aktif |
 | **Accel-PPP CoA/DM** | `3799/udp` | RADIUS Disconnect-Message / Change-of-Authorization untuk BRAS PPPoE |
 
-- **Login default**: username `admin`, password kosong. Ubah segera dengan:
+- **Login default & Console Auth**: username `admin`, password kosong. Mulai `v0.8.5`, konsol fisik (`/dev/tty1`) maupun serial (`/dev/ttyS0`) mewajibkan login lewat `openrosd cli --login` (dengan proteksi lockout brute-force lokal). Ubah password segera dengan:
   ```text
   /user set admin password="password-baru"
   ```
@@ -28,7 +28,7 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 
 ## 2. Instalasi ke Disk (BIOS & UEFI)
 
-1. Unduh ISO terbaru dari https://github.com/dionipe/OpenROS-Rust/releases/latest dan boot VM/mesin fisik (mendukung Legacy BIOS & UEFI).
+1. Unduh ISO terbaru dari https://github.com/wenasong/OpenROS-Karatan/releases/latest (atau upstream https://github.com/dionipe/OpenROS-Rust/releases/latest) dan boot VM/mesin fisik (mendukung Legacy BIOS & UEFI).
 2. Cek perangkat disk dan jalankan installer:
    ```text
    /disk print
@@ -40,9 +40,9 @@ Panduan instalasi, konfigurasi, upgrade, dan paket ekstra untuk **OpenROS-Rust**
 
 ### Instalasi Cloud Image (`.qcow2` + Cloud-Init — Proxmox VE / IDVE / KVM)
 
-OpenROS-Rust menyediakan image cloud siap pakai (`openros-rust-0.8.5-x86_64.qcow2`, Hybrid BIOS + UEFI, dilengkapi **QEMU Guest Agent** dan auto-resize partisi `/rw`):
+OpenROS-Rust menyediakan image cloud siap pakai (`openros-rust-0.8.10-x86_64.qcow2` atau build fork `0.8.10-WO-next-20261229`, Hybrid BIOS + UEFI, dilengkapi **QEMU Guest Agent** dan auto-resize partisi `/rw`):
 
-1. Unduh `openros-rust-0.8.5-x86_64.qcow2` dari halaman [GitHub Releases](https://github.com/dionipe/OpenROS-Rust/releases/latest) dan impor sebagai disk VM di **Proxmox VE**, **IDVE**, **KVM/QEMU**, atau **OpenStack**.
+1. Unduh `openros-rust-0.8.10-x86_64.qcow2` dari halaman [GitHub Releases](https://github.com/dionipe/OpenROS-Rust/releases/latest) dan impor sebagai disk VM di **Proxmox VE**, **IDVE**, **KVM/QEMU**, atau **OpenStack**.
 2. Pasang drive **Cloud-Init (`cidata` / `config-2`)** dan atur hostname, user, password, SSH public key, serta konfigurasi IP statis / DHCP (mendukung Cloud-Init v1 maupun Netplan v2). Jika tidak ada konfigurasi IP, DHCP Client otomatis aktif di `ether1`.
 3. Boot VM — akses SSH (menggunakan password maupun SSH key) dan WebFig langsung aktif sesuai parameter Cloud-Init.
 4. **Catatan Login WinBox 4 pada Cloud-Init (`$6$` hash)**:
@@ -277,14 +277,17 @@ Profil M.2 yang disimpan (`persist=yes` atau `action=save`) otomatis dijalankan 
 
 ## 9. Upgrade Sistem & Paket Ekstra Modular (`.orospkg`)
 
-### Upgrade Online, Offline (SCP/SFTP) & Rollback
+### Upgrade Online (Live Progress & Cancel `v0.8.10`), Offline (SCP/SFTP) & Rollback
+Mulai **`v0.8.10`**, perintah `/system package update` menampilkan progres unduhan real-time (`Content-Length`, persentase, kecepatan `MiB/s`, status verifikasi SHA-256) di CLI/SSH/PTY, WinBox 4 (`[24, 24]`), dan WebFig (**System → Packages → Check For Updates**), serta mendukung pembatalan langsung (**Cancel** / `Ctrl+C` / `/system package update cancel`).
+
 ```text
-# Upgrade online via GitHub Releases
+# Upgrade online via GitHub Releases (dengan live progress & dukungan Cancel)
 /system package update check-for-updates
 /system package update install
+/system package update cancel
 
 # Upgrade offline: upload .orospkg via SCP/SFTP ke /files/ (atau WinBox/WebFig Files)
-# scp openros-rust-0.8.5-x86_64.orospkg admin@<IP-ROUTER>:/files/
+# scp openros-rust-0.8.10-WO-next-20261229-x86_64.orospkg admin@<IP-ROUTER>:/files/
 /system package upgrade
 /system reboot
 
@@ -331,6 +334,9 @@ Contoh **Proxy-LB (HAProxy)** via CLI:
 
 ## 10. REST API
 
+- **HTTP `GET` Read-Only Enforcement (`v0.8.8`)**: Segala permintaan `GET` pada `/rest/*` yang mengandung `=` atau segmen mutasi/aksi (`add`, `set`, `remove`, `enable`, `disable`, `reboot`, `fcc-unlock`, `m2-power-on`, dll.) otomatis ditolak dengan **`405 Method Not Allowed`**. Gunakan `PUT`/`POST`/`PATCH`/`DELETE` beserta header `X-OpenROS-Request: 1`.
+- **Redaksi Field Rahasia (`v0.8.4+`)**: Field sensitif (`password`, `private-key`, `shared-secret`, `winbox-verifier`, `ssh-hash`, termasuk `password` pada `/interface lte apn`) tidak pernah dikembalikan pada respons baca REST `GET`, `/print`, `/export`, maupun ROSAPI.
+
 ```bash
 # GET IP Addresses
 curl -u admin: http://192.168.88.1/rest/ip/address
@@ -350,19 +356,22 @@ curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/j
   -d '{"command":"/system resource print"}' \
   http://192.168.88.1/rest/exec
 
-# Hybrid Routing, Accel-PPP BRAS, CAPsMAN, User Manager & Security SBOM/CVE/KEV
+# Hybrid Routing, Accel-PPP BRAS, CAPsMAN, User Manager, Live Update & Security SBOM/CVE/KEV
 curl -u admin: http://192.168.88.1/rest/routing/bird/status
 curl -u admin: http://192.168.88.1/rest/routing/frr/status
 curl -u admin: http://192.168.88.1/rest/ppp/accel/status
 curl -u admin: http://192.168.88.1/rest/caps-man/status
 curl -u admin: http://192.168.88.1/rest/user-manager/status
+curl -u admin: http://192.168.88.1/rest/system/package/update/status
 curl -u admin: http://192.168.88.1/rest/system/security/sbom
 curl -u admin: http://192.168.88.1/rest/system/security/cve-kev
 curl -X POST -u admin: -H "X-OpenROS-Request: 1" http://192.168.88.1/rest/system/security/cve-kev/scan
 
-# I2C / SMBus & System Health (pure-Rust i2cdev)
+# I2C / SMBus, 4G/5G LTE & System Health (pure-Rust i2cdev & wwan)
 curl -u admin: http://192.168.88.1/rest/system/i2c
 curl -u admin: http://192.168.88.1/rest/system/health
+curl -u admin: http://192.168.88.1/rest/interface/lte
+curl -u admin: http://192.168.88.1/rest/interface/lte/apn
 curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/json" \
   -d '{"bus":0,"address":"0x48","register":"0x01","value":"0x00","mode":"b"}' \
   http://192.168.88.1/rest/system/i2c/set

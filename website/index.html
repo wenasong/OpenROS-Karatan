@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpenROS-Rust — Router OS open-source, ditulis dengan Rust</title>
-  <meta name="description" content="Router OS open-source, ditulis dengan Rust: WebFig, console, API, dan WinBox 4. Lengkap dengan BGP BIRD 3, MPLS/LDP FRR, firewall, VPN, DHCP, SNMP, dan container OCI." />
+  <title>OpenROS-Karatan — Router OS open-source, ditulis dengan Rust (Upstream v0.8.10)</title>
+  <meta name="description" content="OpenROS-Karatan (fork OpenROS-Rust v0.8.10): Router OS Rust dengan Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), dan Lenovo M90n-1 Nano IoT." />
   <meta name="theme-color" content="#15100E" />
 
   <!-- Open Graph & Social Preview (Branding/Preview media sosial.png) -->
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="OpenROS-Rust — Router OS open-source, ditulis dengan Rust" />
-  <meta property="og:description" content="Router OS open-source, ditulis dengan Rust: WebFig, console, API, dan WinBox 4." />
-  <meta property="og:url" content="https://dionipe.github.io/OpenROS-Rust/" />
+  <meta property="og:title" content="OpenROS-Karatan — Router OS open-source, ditulis dengan Rust" />
+  <meta property="og:description" content="Fork OpenROS-Rust v0.8.10 dengan Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, dan Lenovo M90n-1 IoT." />
+  <meta property="og:url" content="https://github.com/wenasong/OpenROS-Karatan" />
   <meta property="og:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="OpenROS-Rust — Router OS open-source, ditulis dengan Rust" />
-  <meta name="twitter:description" content="Router OS open-source, ditulis dengan Rust: WebFig, console, API, dan WinBox 4." />
+  <meta name="twitter:title" content="OpenROS-Karatan — Router OS open-source, ditulis dengan Rust" />
+  <meta name="twitter:description" content="Fork OpenROS-Rust v0.8.10 dengan Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, dan Lenovo M90n-1 IoT." />
   <meta name="twitter:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
 
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -592,13 +592,13 @@
   <!-- Header -->
   <header class="site-header">
     <div class="wrap nav-inner">
-      <a class="brand" href="#" aria-label="OpenROS-Rust">
+      <a class="brand" href="#" aria-label="OpenROS-Karatan">
         <svg class="brand-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
           <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="#F27A35" stroke="#F27A35" stroke-width="2" stroke-linejoin="round" />
           <path d="M18 24H37V17.5L48 26.5L37 35.5V29H18V24Z" fill="#15100E" />
           <path d="M46 40H27V46.5L16 37.5L27 28.5V35H46V40Z" fill="#15100E" />
         </svg>
-        <span class="brand-wordmark">OpenROS<span>-Rust</span></span>
+        <span class="brand-wordmark">OpenROS<span>-Karatan</span></span>
       </a>
       <nav class="nav-links" aria-label="Navigasi utama">
         <a href="#fitur">Fitur</a>
@@ -606,7 +606,7 @@
         <a href="#rilis">Rilis</a>
         <a href="docs.html">Dokumentasi</a>
         <a href="#sponsor">Sponsor</a>
-        <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
@@ -615,7 +615,7 @@
     <!-- Hero Section -->
     <section class="hero">
       <div class="wrap">
-        <a class="version-pill" id="hero-version-pill" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">v0.8.5</a>
+        <a class="version-pill" id="hero-version-pill" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener">v0.8.1-WO-next-20261229 · Upstream v0.8.10</a>
 
         <h1>
           Router OS open-source,<br />
@@ -623,18 +623,19 @@
         </h1>
 
         <p class="hero-sub">
-          Kelola lewat WebFig, console, API, atau WinBox 4. Lengkap dengan
-          BGP BIRD 3, MPLS/LDP FRR, Accel-PPP BRAS, CAPsMAN, Hotspot, CGNAT,
-          driver SFP 10G–100G, SNMP, dan container OCI.
+          Fork hardware dari OpenROS-Rust (upstream <strong>v0.8.10</strong>) dengan kernel <strong>Linux <code>next-20261229</code></strong>,
+          helper statis <strong>FTLC 0.5.10</strong>, <strong>I2C/SMBus M.2 power</strong> murni Rust, modem <strong>4G/5G WWAN</strong>
+          (EM7430/DW5821e), dan profil bare-metal <strong>Lenovo M90n-1 Nano IoT</strong> — lengkap dengan WebFig, WinBox 4, BGP BIRD 3, &amp; MPLS FRR.
         </p>
 
         <div class="cta-row">
-          <a class="btn btn-primary" id="hero-dl-btn" href="#rilis">Unduh v0.8.5</a>
-          <a class="btn btn-secondary" href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener">Lihat source code</a>
+          <a class="btn btn-primary" id="hero-dl-btn" href="#rilis">Unduh v0.8.1-WO-next-20261229</a>
+          <a class="btn btn-secondary" href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">Lihat source code</a>
+          <a class="btn btn-secondary" href="docs.html#m90n-iot">Panduan M90n-1 IoT</a>
         </div>
 
         <div class="showcase-frame">
-          <img src="assets/webfig-preview.png" alt="Antarmuka WebFig OpenROS-Rust menampilkan System Resources, menu navigasi, Safe Mode, dan Quick Set" width="1600" height="690" />
+          <img src="assets/webfig-preview.png" alt="Antarmuka WebFig OpenROS-Karatan menampilkan System Resources, menu navigasi, Safe Mode, dan Quick Set" width="1600" height="690" />
         </div>
       </div>
     </section>
@@ -644,6 +645,18 @@
       <div class="wrap">
         <h2 class="section-title">Yang ada di dalamnya</h2>
         <div class="feature-grid">
+          <article class="feature-card">
+            <h3>FTLC 0.5.10 Native Helpers</h3>
+            <p>4 helper C23 statis tanpa <code>.so</code> (total <strong>52.8 KiB</strong> vs 2852.1 KiB GCC static, compile cold <strong>112.21 ms</strong> / cache <strong>16.44 ms</strong>, Torch PCAP <strong>28.57 Mfps</strong>, EoIPv4 <strong>73.13 Mfps</strong>) menjaga <code>#![forbid(unsafe_code)]</code> di seluruh Rust workspace.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Pure-Rust I2C/SMBus &amp; M.2 Power</h3>
+            <p><code>/system i2c print|scan|get|set|dump|m2-power</code> berbasis <code>i2cdev 0.6</code>, discovery expander GPIO (PCA9534/TCA9535/PCF8574/custom), replay <code>boot-init</code> otomatis, dan sensor SMBus/JC42 di <code>/system health</code>.</p>
+          </article>
+          <article class="feature-card">
+            <h3>4G/5G WWAN &amp; Lenovo M90n-1 IoT</h3>
+            <p>Driver 4G/5G built-in (<strong>Sierra EM7430</strong>, <strong>Dell DW5821e</strong>, Fibocom, Quectel, 5G MHI/IOSM/T7XX) + <code>/interface lte</code> &amp; FCC unlock, plus profil monolitik <strong>Lenovo ThinkCentre M90n-1 Nano IoT</strong> (ISO &amp; Direct-Flash USB).</p>
+          </article>
           <article class="feature-card">
             <h3>Routing Hybrid (BIRD 3 + FRR)</h3>
             <p>BGP multithreaded, Routing Filters, &amp; RPKI dengan BIRD 3; MPLS/LDP &amp; OSPF dengan FRR + kernel MPLS.</p>
@@ -662,11 +675,11 @@
           </article>
           <article class="feature-card">
             <h3>WebFig, MRTG, UserMan &amp; Container</h3>
-            <p>WebFig lengkap dengan Terminal PTY live, portal <code>/graphs/</code> (MRTG SVG) &amp; <code>/userman</code>, Proxy-LB HAProxy, dan Container OCI (crun).</p>
+            <p>WebFig lengkap dengan Terminal PTY live, live package update progress/Cancel (<code>v0.8.10</code>), portal <code>/graphs/</code> &amp; <code>/userman</code>, Proxy-LB HAProxy, dan Container OCI (crun).</p>
           </article>
           <article class="feature-card">
-            <h3>Public-IP Hardening, SFP &amp; SBOM/KEV</h3>
-            <p>SSH root terkunci, anti-brute-force 429 (termasuk <code>/rest/exec/stream</code>), CIDR whitelist per-service <code>www</code>/<code>www-ssl</code>, modul SFP anti-stuck + Safe Mode, CycloneDX SBOM, dan audit live OSV/CISA KEV.</p>
+            <h3>Security Hardening v0.8.10 &amp; SBOM/KEV</h3>
+            <p>Nol plaintext password (PBKDF2 + EC-SRP5), console <code>--login</code>, SSH host keys persisten, REST <code>GET</code> read-only <code>405</code>, event-script lockdown, SFP DDM, CycloneDX SBOM, &amp; audit live OSV/CISA KEV.</p>
           </article>
         </div>
       </div>
@@ -679,12 +692,12 @@
           <h2>Cocok dengan<br />WinBox 4</h2>
           <p>
             Kelola BGP (BIRD 3), MPLS/LDP (FRR), Accel-PPP PPPoE, CAPsMAN,
-            Hotspot Setup, DHCP Relay, User Manager, Conntrack, Resources,
-            Hardware PCI/SFP, dan menu lainnya dari aplikasi yang sudah Anda kenal.
+            Hotspot Setup, DHCP Relay, User Manager, Live Package Update (progress &amp; Cancel),
+            Conntrack, Resources, Hardware PCI/SFP, dan menu lainnya dari aplikasi yang sudah Anda kenal.
           </p>
         </div>
         <div class="showcase-frame">
-          <img src="assets/winbox4-preview.png" alt="OpenROS-Rust dibuka dari WinBox 4 menampilkan jendela Resources, Hardware PCI, dan Disks" width="1400" height="986" loading="lazy" />
+          <img src="assets/winbox4-preview.png" alt="OpenROS-Karatan dibuka dari WinBox 4 menampilkan jendela Resources, Hardware PCI, dan Disks" width="1400" height="986" loading="lazy" />
         </div>
       </div>
     </section>
@@ -694,7 +707,7 @@
       <div class="wrap">
         <div class="upgrade-box">
           <div class="upgrade-hdr">
-            <h2>Upgrade tanpa kehilangan konfigurasi</h2>
+            <h2>Upgrade tanpa kehilangan konfigurasi (Live Progress &amp; Cancel <code>v0.8.10</code>)</h2>
             <button class="copy-btn" type="button" onclick="copyUpgradeCmd(this)">Salin perintah</button>
           </div>
           <pre class="cli-block" id="upgrade-cli">/system package update check-for-updates
@@ -706,32 +719,32 @@
     <!-- Releases & Modular Extra Packages -->
     <section class="section" id="rilis">
       <div class="wrap">
-        <h2 class="section-title">Rilis &amp; Paket (<span id="release-ver-label">v0.8.5</span>)</h2>
+        <h2 class="section-title">Rilis &amp; Paket (<span id="release-ver-label">v0.8.1-WO-next-20261229</span> · Upstream v0.8.10)</h2>
         <div class="release-grid">
           <div class="release-card">
             <div>
-              <h3>ISO Instalasi (BIOS &amp; UEFI)</h3>
-              <p>Image bootable x86_64 siap produksi (Public-IP Hardening, CGNAT PBA RFC 6431, modul NIC SFP + Safe Mode, MRTG <code>/graphs/</code>, <code>/userman</code>, &amp; SBOM tertanam) untuk mesin fisik maupun VM. Mendukung <code>/system install</code> ke disk.</p>
+              <h3>ISO Generik x86_64 (BIOS &amp; UEFI)</h3>
+              <p>Image bootable x86_64 dengan kernel <strong>Linux <code>7.4.0-next-20261229</code></strong>, FTLC 0.5.10 helpers, 4G/5G WWAN &amp; I2C/SMBus, modul NIC SFP + Safe Mode, MRTG <code>/graphs/</code>, <code>/userman</code>, &amp; SBOM tertanam. Mendukung <code>/system install</code> ke disk.</p>
             </div>
             <div>
-              <div class="release-meta" id="iso-name">openros-rust-0.8.5-x86_64.iso</div>
+              <div class="release-meta" id="iso-name">openros-rust-0.8.1-WO-next-20261229-x86_64.iso</div>
               <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
-                <a class="btn btn-primary" id="iso-dl" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/openros-rust-0.8.5-x86_64.iso">Unduh ISO</a>
-                <a class="btn btn-secondary" id="sha-dl" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/SHA256SUMS">SHA256SUMS</a>
+                <a class="btn btn-primary" id="iso-dl" href="https://github.com/wenasong/OpenROS-Karatan/releases/download/v0.8.1-WO-next-20261229/openros-rust-0.8.1-WO-next-20261229-x86_64.iso">Unduh ISO</a>
+                <a class="btn btn-secondary" id="sha-dl" href="https://github.com/wenasong/OpenROS-Karatan/releases/download/v0.8.1-WO-next-20261229/SHA256SUMS">SHA256SUMS</a>
               </div>
             </div>
           </div>
 
           <div class="release-card">
             <div>
-              <h3>Cloud Image (.qcow2 — Proxmox / IDVE / KVM)</h3>
-              <p>Image disk virtual Hybrid BIOS+UEFI siap pakai dengan <strong>Native Cloud-Init</strong> (user, SSH key multi-baris, IP statis/DHCP), <strong>QEMU Guest Agent</strong>, dan auto-resize partisi <code>/rw</code>. Lihat <a href="docs.html#cloud-init">panduan Cloud-Init</a>.</p>
+              <h3>Lenovo M90n-1 Nano IoT (USB IMG &amp; ISO)</h3>
+              <p>Image bare-metal khusus <strong>Lenovo ThinkCentre M90n-1 Nano IoT</strong> (kernel monolitik <code>CONFIG_MODULES=n</code>, I219-LM + RTL8111H/RTL8125B + SE30 RTL8153B, I2C M.2 power, 4G/5G WWAN, &amp; installer NVMe). Lihat <a href="docs.html#m90n-iot">panduan M90n-1 IoT</a>.</p>
             </div>
             <div>
-              <div class="release-meta" id="qcow2-name">openros-rust-0.8.5-x86_64.qcow2</div>
+              <div class="release-meta" id="m90n-name">openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64-usb.img.xz</div>
               <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
-                <a class="btn btn-primary" id="qcow2-dl" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/openros-rust-0.8.5-x86_64.qcow2">Unduh .qcow2</a>
-                <a class="btn btn-secondary" href="docs.html#cloud-init">Panduan Cloud-Init</a>
+                <a class="btn btn-primary" id="m90n-dl" href="https://github.com/wenasong/OpenROS-Karatan/releases/download/v0.8.1-WO-next-20261229/openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64-usb.img.xz">Unduh USB .img.xz</a>
+                <a class="btn btn-secondary" id="m90n-iso-dl" href="https://github.com/wenasong/OpenROS-Karatan/releases/download/v0.8.1-WO-next-20261229/openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64.iso">ISO M90n-1</a>
               </div>
             </div>
           </div>
@@ -739,13 +752,13 @@
           <div class="release-card">
             <div>
               <h3>Paket Upgrade Core (.orospkg)</h3>
-              <p>Arsip upgrade atomik untuk router yang sudah terinstal (memperbarui kernel, initramfs, dan rootfs). Upload ke menu <strong>Files</strong> lalu reboot, atau jalankan update online via CLI/WinBox.</p>
+              <p>Arsip upgrade atomik untuk router yang sudah terinstal (memperbarui kernel, initramfs, dan rootfs). Build dari source saat ini menghasilkan <code>0.8.10-WO-next-20261229</code>.</p>
             </div>
             <div>
-              <div class="release-meta" id="pkg-name">openros-rust-0.8.5-x86_64.orospkg</div>
+              <div class="release-meta" id="pkg-name">openros-rust-0.8.1-WO-next-20261229-x86_64.orospkg</div>
               <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
-                <a class="btn btn-primary" id="pkg-dl" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/openros-rust-0.8.5-x86_64.orospkg">Unduh .orospkg</a>
-                <a class="btn btn-secondary" id="rel-page" href="https://github.com/dionipe/OpenROS-Rust/releases/tag/v0.8.5" target="_blank" rel="noopener">Catatan rilis</a>
+                <a class="btn btn-primary" id="pkg-dl" href="https://github.com/wenasong/OpenROS-Karatan/releases/download/v0.8.1-WO-next-20261229/openros-rust-0.8.1-WO-next-20261229-x86_64.orospkg">Unduh .orospkg</a>
+                <a class="btn btn-secondary" id="rel-page" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener">Catatan rilis</a>
               </div>
             </div>
           </div>
@@ -753,18 +766,18 @@
 
         <div class="release-card" style="margin-top:18px">
           <div>
-            <h3>Paket Ekstra Modular (OverlayFS)</h3>
-            <p>Pasang fitur tambahan secara terpisah tanpa mengubah sistem dasar lewat <code>/system package update download package=&lt;nama&gt;</code> atau unduh langsung:</p>
+            <h3>Paket Ekstra Modular (OverlayFS) &amp; Upstream Cloud Image (.qcow2)</h3>
+            <p>Pasang fitur tambahan secara terpisah lewat <code>/system package update download package=&lt;nama&gt;</code> atau unduh dari rilis upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">OpenROS-Rust v0.8.10</a> (termasuk Cloud Image <code>.qcow2</code> Proxmox/KVM — lihat <a href="docs.html#cloud-init">panduan Cloud-Init</a>):</p>
             <div class="pkg-chips" id="extra-pkg-chips">
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/container-0.8.5-x86_64.orospkg">container</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/user-manager-0.8.5-x86_64.orospkg">user-manager</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/proxy-lb-0.8.5-x86_64.orospkg">proxy-lb</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/iot-0.8.5-x86_64.orospkg">iot</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/ups-0.8.5-x86_64.orospkg">ups</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/gps-0.8.5-x86_64.orospkg">gps</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/ipv6-ra-0.8.5-x86_64.orospkg">ipv6-ra</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/extra-tools-0.8.5-x86_64.orospkg">extra-tools</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/download/v0.8.5/all-extra-packages-0.8.5-x86_64.tar.gz">all-extra-packages.tar.gz</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">container</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">user-manager</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">proxy-lb</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">iot</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">ups</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">gps</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">ipv6-ra</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">extra-tools</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">all-extra-packages.tar.gz</a>
             </div>
           </div>
         </div>
@@ -779,7 +792,7 @@
           <div class="release-card">
             <div>
               <h3>Status Audit SBOM &amp; CISA KEV</h3>
-              <p>Setiap build OpenROS-Rust menyertakan <strong>CycloneDX 1.5 SBOM</strong> (<code>/etc/openros/sbom.json</code>) yang dikorelasikan dengan <strong>OSV.dev</strong> (RustSec, Debian/Ubuntu, Linux Kernel) dan katalog <strong>CISA KEV</strong> — juga dapat dipindai langsung dari <strong>WebFig → System → Security &amp; CVE/KEV</strong>.</p>
+              <p>Setiap build OpenROS-Karatan menyertakan <strong>CycloneDX 1.5 SBOM</strong> (<code>/etc/openros/sbom.json</code>) yang dikorelasikan dengan <strong>OSV.dev</strong> (RustSec, Debian/Ubuntu, Linux Kernel) dan katalog <strong>CISA KEV</strong> — juga dapat dipindai langsung dari <strong>WebFig → System → Security &amp; CVE/KEV</strong>.</p>
               <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px">
                 <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
                   <div style="font-size:11px;color:var(--muted)">Komponen SBOM</div>
@@ -814,8 +827,8 @@ sudo bash scripts/fast-security-rebuild.sh --rust-only --audit
 # Patch library/daemon sistem saja (~45 detik, skip Rust &amp; kernel)
 sudo bash scripts/fast-security-rebuild.sh --libs-only openssl curl --audit
 
-# Patch Linux Kernel LTS + modul .ko
-sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</pre>
+# Patch Linux Kernel next-20261229 (linux-next) + modul .ko
+sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
             </div>
           </div>
         </div>
@@ -1066,10 +1079,11 @@ sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</pre>
   <!-- Footer -->
   <footer class="wrap">
     <div class="site-footer">
-      <span>OpenROS-Rust adalah proyek independen dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.</span>
+      <span>OpenROS-Karatan adalah fork independen dari OpenROS-Rust (MIT License) dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.</span>
       <div class="footer-links">
         <a href="docs.html">Dokumentasi</a>
-        <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener">github.com/dionipe/OpenROS-Rust</a>
+        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">github.com/wenasong/OpenROS-Karatan</a>
+        <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener">Upstream: OpenROS-Rust</a>
       </div>
     </div>
   </footer>
@@ -1085,17 +1099,17 @@ sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</pre>
       }
     }
 
-    // Automatically refresh download links from latest GitHub Release
+    // Automatically refresh download links from latest OpenROS-Karatan GitHub Release
     (async function hydrateLatestRelease() {
       try {
-        const res = await fetch("https://api.github.com/repos/dionipe/OpenROS-Rust/releases/latest", {
+        const res = await fetch("https://api.github.com/repos/wenasong/OpenROS-Karatan/releases/latest", {
           headers: { Accept: "application/vnd.github+json" }
         });
         if (!res.ok) return;
         const rel = await res.json();
         const tag = rel.tag_name;
         if (!tag) return;
-        document.getElementById("hero-version-pill").textContent = tag;
+        document.getElementById("hero-version-pill").textContent = tag + " · Upstream v0.8.10";
         document.getElementById("hero-dl-btn").textContent = "Unduh " + tag;
         document.getElementById("release-ver-label").textContent = tag;
         if (rel.html_url) {
@@ -1104,18 +1118,23 @@ sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</pre>
         }
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
         const iso = assets.find((a) => a.name.startsWith("openros-rust-") && a.name.endsWith(".iso"));
-        const qcow2 = assets.find((a) => a.name.startsWith("openros-rust-") && a.name.endsWith(".qcow2"));
+        const m90nUsb = assets.find((a) => a.name.startsWith("openros-karatan-m90n-iot-") && a.name.endsWith("-usb.img.xz"));
+        const m90nIso = assets.find((a) => a.name.startsWith("openros-karatan-m90n-iot-") && a.name.endsWith(".iso"));
         const pkg = assets.find((a) => a.name.startsWith("openros-rust-") && a.name.endsWith(".orospkg"));
         const sha = assets.find((a) => a.name === "SHA256SUMS");
         if (iso) {
           document.getElementById("iso-name").textContent = iso.name;
           document.getElementById("iso-dl").href = iso.browser_download_url;
         }
-        if (qcow2) {
-          const qn = document.getElementById("qcow2-name");
-          const qd = document.getElementById("qcow2-dl");
-          if (qn) qn.textContent = qcow2.name;
-          if (qd) qd.href = qcow2.browser_download_url;
+        if (m90nUsb) {
+          const mn = document.getElementById("m90n-name");
+          const md = document.getElementById("m90n-dl");
+          if (mn) mn.textContent = m90nUsb.name;
+          if (md) md.href = m90nUsb.browser_download_url;
+        }
+        if (m90nIso) {
+          const mi = document.getElementById("m90n-iso-dl");
+          if (mi) mi.href = m90nIso.browser_download_url;
         }
         if (pkg) {
           document.getElementById("pkg-name").textContent = pkg.name;
@@ -1124,22 +1143,8 @@ sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</pre>
         if (sha) {
           document.getElementById("sha-dl").href = sha.browser_download_url;
         }
-        const extras = assets.filter(
-          (a) => (!a.name.startsWith("openros-rust-") && a.name.endsWith(".orospkg")) || a.name.startsWith("all-extra-packages-")
-        );
-        if (extras.length) {
-          const wrap = document.getElementById("extra-pkg-chips");
-          wrap.innerHTML = "";
-          for (const a of extras) {
-            const el = document.createElement("a");
-            el.className = "pkg-chip";
-            el.href = a.browser_download_url;
-            el.textContent = a.name.replace(/-\d+\.\d+\.\d+-x86_64\.orospkg$/, "").replace(/-\d+\.\d+\.\d+-x86_64\.tar\.gz$/, ".tar.gz");
-            wrap.appendChild(el);
-          }
-        }
       } catch (_) {
-        // Keep static v0.8.5 fallback links silently
+        // Keep static v0.8.1-WO-next-20261229 fallback links silently
       }
     })();
 

@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dokumentasi — OpenROS-Rust</title>
-  <meta name="description" content="Dokumentasi lengkap OpenROS-Rust: instalasi BIOS/UEFI, WebFig, WinBox 4, REST API, firewall, VPN, routing, monitoring, container OCI, Proxy-LB, dan paket ekstra." />
+  <title>Dokumentasi — OpenROS-Karatan (v0.8.10)</title>
+  <meta name="description" content="Dokumentasi lengkap OpenROS-Karatan (fork OpenROS-Rust v0.8.10): Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), Lenovo M90n-1 IoT, WebFig, WinBox 4, dan REST API." />
   <meta name="theme-color" content="#15100E" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Dokumentasi — OpenROS-Rust" />
-  <meta property="og:description" content="Panduan instalasi, konfigurasi CLI/WebFig/WinBox 4/REST API, upgrade, dan paket ekstra OpenROS-Rust." />
-  <meta property="og:url" content="https://dionipe.github.io/OpenROS-Rust/docs.html" />
+  <meta property="og:title" content="Dokumentasi — OpenROS-Karatan (v0.8.10)" />
+  <meta property="og:description" content="Panduan lengkap OpenROS-Karatan: Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, Lenovo M90n-1 IoT, CLI/WebFig/WinBox 4/REST API, dan security hardening v0.8.10." />
+  <meta property="og:url" content="https://github.com/wenasong/OpenROS-Karatan" />
   <meta property="og:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
@@ -363,21 +363,21 @@
     <div class="nav-inner">
       <div class="nav-left">
         <button class="menu-toggle" type="button" aria-label="Buka menu dokumentasi" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
-        <a class="brand" href="index.html" aria-label="OpenROS-Rust">
+        <a class="brand" href="index.html" aria-label="OpenROS-Karatan">
           <svg class="brand-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
             <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="#F27A35" stroke="#F27A35" stroke-width="2" stroke-linejoin="round" />
             <path d="M18 24H37V17.5L48 26.5L37 35.5V29H18V24Z" fill="#15100E" />
             <path d="M46 40H27V46.5L16 37.5L27 28.5V35H46V40Z" fill="#15100E" />
           </svg>
-          <span class="brand-wordmark">OpenROS<span>-Rust</span></span>
+          <span class="brand-wordmark">OpenROS<span>-Karatan</span></span>
         </a>
-        <span class="doc-badge">Docs v0.8.5</span>
+        <span class="doc-badge">Docs v0.8.10</span>
       </div>
       <nav class="nav-links" aria-label="Navigasi utama">
         <a href="index.html">Beranda</a>
         <a href="docs.html" class="active">Dokumentasi</a>
         <a href="index.html#rilis">Rilis</a>
-        <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
@@ -407,6 +407,14 @@
       </div>
 
       <div class="sb-group">
+        <div class="sb-group-title">Karatan &amp; Hardware</div>
+        <a class="sb-link" href="#i2c-smbus">I2C / SMBus &amp; M.2 Power Control</a>
+        <a class="sb-link" href="#wwan-lte">4G/5G Cellular WWAN (/interface lte)</a>
+        <a class="sb-link" href="#ftlc-helpers">FTLC 0.5.10 Native Helpers &amp; Benchmark</a>
+        <a class="sb-link" href="#m90n-iot">Lenovo ThinkCentre M90n-1 Nano IoT</a>
+      </div>
+
+      <div class="sb-group">
         <div class="sb-group-title">Operasional &amp; Paket</div>
         <a class="sb-link" href="#monitoring">SNMP, Traffic Flow &amp; Tools</a>
         <a class="sb-link" href="#security-cve-kev">Security — SBOM, CVE &amp; CISA KEV</a>
@@ -429,17 +437,14 @@
 
       <!-- 1. Pengenalan -->
       <section id="pengenalan">
-        <h1>Dokumentasi OpenROS-Rust</h1>
+        <h1>Dokumentasi OpenROS-Karatan</h1>
         <p>
-          <strong>OpenROS-Rust</strong> adalah sistem operasi router open-source yang ditulis dengan Rust
-          di atas kernel <strong>Linux 7.3 LTS</strong>. Seluruh layanan manajemen, engine konfigurasi,
-          dan protokol dikemas dalam satu biner statis multi-call (<code>openrosd</code>) dengan
-          konfigurasi persisten di partisi <code>/rw</code>.
+          <strong>OpenROS-Karatan</strong> adalah fork berfokus hardware dari <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener"><strong>OpenROS-Rust</strong></a> (sinkron ke upstream <strong>v0.8.10</strong>, penomoran build fork <code>0.8.10-WO-next-20261229</code>) yang ditulis dengan Rust (<code>#![forbid(unsafe_code)]</code>) di atas kernel <strong>Linux <code>next-20261229</code> (<code>7.4.0-next-20261229</code>)</strong>. Seluruh layanan manajemen, engine konfigurasi, dan protokol dikemas dalam satu biner statis multi-call (<code>openrosd</code>) plus 4 helper statis <strong>FTLC 0.5.10</strong> dengan konfigurasi persisten di partisi <code>/rw</code>.
         </p>
 
         <h3>Spesifikasi Minimum</h3>
         <ul>
-          <li><strong>Arsitektur</strong>: x86_64 (VM Proxmox, KVM, QEMU, VMware, atau mesin fisik).</li>
+          <li><strong>Arsitektur</strong>: x86_64 (VM Proxmox, KVM, QEMU, VMware, atau bare-metal seperti Lenovo ThinkCentre M90n-1 Nano IoT).</li>
           <li><strong>RAM</strong>: minimal 128 MiB (disarankan 512 MiB+ jika menjalankan Container OCI atau User Manager).</li>
           <li><strong>Disk</strong>: minimal 512 MiB (disarankan 4 GiB+ untuk penyimpanan image container dan log).</li>
         </ul>
@@ -451,7 +456,7 @@
               <tr><th>Layanan</th><th>Port</th><th>Keterangan</th></tr>
             </thead>
             <tbody>
-              <tr><td><strong>SSH &amp; SFTP/SCP</strong></td><td><code>22/tcp</code></td><td>Console CLI interaktif + upload file via SCP/SFTP</td></tr>
+              <tr><td><strong>SSH &amp; SFTP/SCP</strong></td><td><code>22/tcp</code></td><td>Console CLI interaktif + upload file via SCP/SFTP (host keys Dropbear persisten di <code>/rw/etc/dropbear</code>)</td></tr>
               <tr><td><strong>WebFig &amp; REST API (HTTP)</strong></td><td><code>80/tcp</code></td><td>Antarmuka web di <code>/webfig/</code> dan endpoint <code>/rest/*</code></td></tr>
               <tr><td><strong>WebFig &amp; REST API (HTTPS)</strong></td><td><code>443/tcp</code></td><td>TLS self-signed otomatis, mendukung SSTP duplex tunnel</td></tr>
               <tr><td><strong>WinBox 4</strong></td><td><code>8291/tcp</code></td><td>Protokol EC-SRP5 + M2 TLV kompatibel dengan aplikasi WinBox 4</td></tr>
@@ -464,8 +469,7 @@
         </div>
 
         <div class="callout">
-          <strong>Login default:</strong> Username <code>admin</code> dengan password kosong (tekan Enter).
-          Segera ubah password setelah instalasi dengan perintah <code>/user set admin password="password-baru"</code>.
+          <strong>Login default &amp; Console Auth (<code>v0.8.5+</code>):</strong> Username <code>admin</code> dengan password kosong (tekan Enter). Konsol fisik (<code>/dev/tty1</code>) maupun serial (<code>/dev/ttyS0</code>) kini mewajibkan autentikasi melalui <code>openrosd cli --login</code> dengan proteksi lockout brute-force lokal. Segera ubah password setelah instalasi dengan perintah <code>/user set admin password="password-baru"</code>.
         </div>
       </section>
 
@@ -473,14 +477,13 @@
       <section id="instalasi">
         <h2>Instalasi ISO &amp; Disk (BIOS / UEFI)</h2>
         <p>
-          Unduh file ISO dari halaman <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
-          (mis. <code>openros-rust-0.8.5-x86_64.iso</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
-          OpenROS-Rust mendukung boot <strong>Legacy BIOS (ISOLINUX)</strong> maupun <strong>UEFI (GRUB2)</strong>.
+          Unduh file ISO dari halaman <a href="https://github.com/wenasong/OpenROS-Karatan/releases/latest" target="_blank" rel="noopener">OpenROS-Karatan Releases</a> (atau upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">OpenROS-Rust Releases</a>), misalnya <code>openros-rust-0.8.10-WO-next-20261229-x86_64.iso</code> atau <code>openros-karatan-m90n-iot-0.8.10-WO-next-20261229-x86_64.iso</code> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
+          OpenROS-Karatan mendukung boot <strong>Legacy BIOS (ISOLINUX)</strong> maupun <strong>UEFI (GRUB2)</strong>.
         </p>
 
         <h3>Langkah Instalasi ke Disk</h3>
         <ol>
-          <li>Boot dari ISO hingga masuk prompt console <code>[admin@OpenROS] &gt;</code>.</li>
+          <li>Boot dari ISO hingga masuk prompt console <code>[admin@OpenROS] &gt;</code> (login via <code>openrosd cli --login</code>).</li>
           <li>Cek disk yang terdeteksi dan jalankan installer disk:</li>
         </ol>
         <div class="code-wrap">
@@ -494,7 +497,7 @@
         </p>
         <ul>
           <li><strong>Partisi 1 (FAT32, <code>OPENROSBOOT</code>)</strong>: berisi bootloader BIOS/UEFI, kernel <code>vmlinuz</code>, <code>initramfs.cpio.xz</code>, dan rootfs read-only <code>system.sqfs</code>.</li>
-          <li><strong>Partisi 2 (ext4, <code>OPENROSRW</code> → <code>/rw</code>)</strong>: menyimpan seluruh konfigurasi (<code>/rw/etc/openros/config.json</code>), file upload (<code>/rw/files</code>), paket ekstra (<code>/rw/packages</code>), dan container (<code>/rw/containers</code>).</li>
+          <li><strong>Partisi 2 (ext4, <code>OPENROSRW</code> → <code>/rw</code>)</strong>: menyimpan seluruh konfigurasi (<code>/rw/etc/openros/config.json</code>), SSH host keys (<code>/rw/etc/dropbear</code>), file upload (<code>/rw/files</code>), paket ekstra (<code>/rw/packages</code>), dan container (<code>/rw/containers</code>).</li>
         </ul>
         <ol start="3">
           <li>Setelah instalasi selesai, jalankan <code>/system shutdown</code>, <strong>lepas CD-ROM ISO</strong>, lalu nyalakan kembali router dari disk.</li>
@@ -503,17 +506,17 @@
         <h3 id="cloud-init">Instalasi Cloud Image (.qcow2 &amp; Cloud-Init — Proxmox VE / IDVE / KVM)</h3>
         <p>
           Untuk deployment cepat di hypervisor (<strong>Proxmox VE</strong>, <strong>IDVE</strong>, <strong>KVM/QEMU</strong>, atau <strong>OpenStack</strong>),
-          unduh image cloud <code>openros-rust-0.8.5-x86_64.qcow2</code> (Hybrid BIOS + UEFI, dilengkapi <strong>QEMU Guest Agent</strong>, auto-resize partisi <code>/rw</code>, dan <strong>Native Cloud-Init</strong> tanpa Python).
+          unduh image cloud <code>openros-rust-0.8.10-x86_64.qcow2</code> (atau build fork <code>0.8.10-WO-next-20261229</code>, Hybrid BIOS + UEFI, dilengkapi <strong>QEMU Guest Agent</strong>, auto-resize partisi <code>/rw</code>, dan <strong>Native Cloud-Init</strong> tanpa Python).
         </p>
         <ol>
-          <li>Impor file <code>openros-rust-0.8.5-x86_64.qcow2</code> sebagai disk VM dan tambahkan drive <strong>Cloud-Init (<code>cidata</code> / <code>config-2</code>)</strong>.</li>
+          <li>Impor file <code>openros-rust-0.8.10-x86_64.qcow2</code> sebagai disk VM dan tambahkan drive <strong>Cloud-Init (<code>cidata</code> / <code>config-2</code>)</strong>.</li>
           <li>Atur <strong>hostname</strong>, <strong>user</strong>, <strong>password</strong>, <strong>SSH public key</strong> (mendukung key satu baris maupun multi-baris), serta <strong>IP statis / gateway / DNS</strong> (Cloud-Init v1 maupun Netplan v2). Jika IP tidak diset, DHCP Client aktif otomatis pada <code>ether1</code>.</li>
           <li>Boot VM — akses <strong>SSH</strong> (password maupun SSH key) dan <strong>WebFig</strong> langsung siap digunakan.</li>
         </ol>
         <div class="callout">
           <strong>Catatan Login WinBox 4 pada Cloud-Init (<code>$6$</code> hash):</strong>
           Hypervisor seperti Proxmox VE dan IDVE secara default mengirim password Cloud-Init sebagai hash satu arah SHA-512 (<code>$6$...</code>).
-          Karena protokol <strong>WinBox 4 (EC-SRP5)</strong> tidak dapat memverifikasi password dari hash satu arah, lakukan salah satu langkah berikut sekali saja setelah boot pertama untuk membuka WinBox 4 secara permanen:
+          Karena protokol <strong>WinBox 4 (EC-SRP5)</strong> tidak dapat memverifikasi password dari hash satu arah, lakukan salah satu langkah berikut sekali saja setelah boot pertama untuk membuka WinBox 4 secara permanen (tanpa plaintext di disk sejak <code>v0.8.2</code>):
           <ul style="margin:8px 0 0 18px">
             <li>Jalankan melalui SSH/Console: <code>/user set &lt;username&gt; password=&lt;password-anda&gt;</code> (atau <code>/user set name=&lt;username&gt; password=&lt;password-anda&gt;</code>), <strong>atau</strong></li>
             <li>Login 1× melalui <strong>WebFig</strong> (<code>http://&lt;IP-Router&gt;</code>) dengan user &amp; password Cloud-Init Anda.</li>
@@ -546,8 +549,8 @@
         <h3>3. WinBox 4</h3>
         <p>
           Hubungkan aplikasi WinBox 4 ke IP router pada port <code>8291</code>.
-          OpenROS-Rust menyajikan modul GUI bawaan serta pembaruan live untuk tabel Interfaces, IP, Firewall,
-          Queues, DHCP, PPP/VPN, Packages, Files, Container, User Manager, IoT, UPS, GPS, dan IPv6 ND.
+          OpenROS-Karatan menyajikan modul GUI bawaan serta pembaruan live untuk tabel Interfaces, IP, Firewall,
+          Queues, DHCP, PPP/VPN, Packages (dengan live progress &amp; Cancel), Files, Container, User Manager, IoT, UPS, GPS, dan IPv6 ND.
         </p>
       </section>
 
@@ -597,9 +600,9 @@
           <pre><code>/ip neighbor discovery-settings set discover-interface-list=all discover-interval=1m protocol=cdp,lldp,mndp mode=tx-and-rx
 /ip neighbor print</code></pre>
         </div>
-        <h3>Dukungan Hardware NIC SFP / 10G–100G &amp; Anti-Stuck Boot (Linux 7.3 LTS)</h3>
+        <h3>Dukungan Hardware NIC SFP / 10G–100G &amp; Anti-Stuck Boot (Linux <code>next-20261229</code>)</h3>
         <p>
-          Mulai <strong>v0.4.10</strong>, kernel OpenROS-Rust mengaktifkan <code>CONFIG_MODULES=y</code>: driver standar (<code>virtio_net</code>, <code>vmxnet3</code>, <code>e1000</code>, <code>e1000e</code>, <code>igb</code>, <code>igc</code>, <code>ixgbe</code>, <code>r8169</code>, <code>tg3</code>, <code>sky2</code>, USB Ethernet) tetap <strong>built-in</strong>, sementara driver Enterprise SFP/QSFP dikompilasi sebagai <strong>modul <code>.ko</code></strong> yang dimuat secara asinkron dengan batas waktu (<code>timeout 12s</code>) agar kartu PCI yang bermasalah tidak pernah menggantung proses boot:
+          Pada profil generik x86_64 (<code>CONFIG_MODULES=y</code>), driver standar (<code>virtio_net</code>, <code>vmxnet3</code>, <code>e1000</code>, <code>e1000e</code>, <code>igb</code>, <code>igc</code>, <code>ixgbe</code>, <code>r8169</code>, <code>tg3</code>, <code>sky2</code>, USB Ethernet) tetap <strong>built-in</strong>, sementara driver Enterprise SFP/QSFP dikompilasi sebagai <strong>modul <code>.ko</code></strong> yang dimuat secara asinkron dengan batas waktu (<code>timeout 12s</code>) agar kartu PCI yang bermasalah tidak pernah menggantung proses boot:
         </p>
         <ul>
           <li><strong>Chelsio Communications (<code>0x1425</code>)</strong>: modul <code>cxgb</code>, <code>cxgb3</code>, <code>cxgb4</code>, <code>cxgb4vf</code> + firmware <code>t3fw</code>/<code>t4fw</code>/<code>t5fw</code>/<code>t6fw</code>.</li>
@@ -865,6 +868,149 @@
         </ol>
       </section>
 
+      <!-- 8c. Pure-Rust I2C / SMBus & M.2 Power Control -->
+      <section id="i2c-smbus">
+        <h2>Pure-Rust I2C / SMBus &amp; M.2 WWAN Power Control</h2>
+        <p>
+          OpenROS-Karatan menyertakan modul <strong>I2C / SMBus murni Rust</strong> (<code>openros_sys::i2c</code> berbasis <code>i2cdev 0.6</code>, nol <code>unsafe</code> — <code>#![forbid(unsafe_code)]</code>) sebagai pengganti <code>i2cdetect</code>/<code>i2cget</code>/<code>i2cset</code>/<code>i2cdump</code> sekaligus kontrol daya slot <strong>M.2 WWAN</strong> melalui GPIO expander I2C (<code>PCA9534</code>/<code>TCA9534</code>, <code>PCA9535</code>/<code>TCA9535</code>, <code>PCF8574</code>, atau register kustom).
+        </p>
+        <ul>
+          <li><strong>RBAC Berbasis Aksi</strong>: <code>print</code>, <code>scan</code>, <code>get</code>, <code>dump</code>, dan <code>m2-power action=discover|status</code> bersifat <em>read-only</em>; sedangkan <code>set</code> dan <code>m2-power action=on|off|save</code> (atau <code>persist=yes</code>) membutuhkan <code>Policy::Write</code>.</li>
+          <li><strong>Replay Otomatis saat <code>boot-init</code></strong>: Profil M.2 dengan <code>persist=yes</code> (atau <code>action=save</code>) otomatis dijalankan oleh <code>openrosd boot-init</code> (<code>apply_boot_m2_power_from_tables()</code>) <em>sebelum</em> penamaan antarmuka, disertai <em>reset pulse</em> opsional dan <code>/sys/bus/pci/rescan</code> agar modem 4G/5G langsung terdeteksi saat boot.</li>
+          <li><strong>Integrasi <code>/system health</code></strong>: Membaca sensor <code>hwmon</code> yang terpasang pada bus SMBus tanpa duplikasi terhadap <code>/sys/class/hwmon/*</code> serta memindai aman (<em>read-only</em>) sensor termal <strong>JEDEC JC42.4</strong> (<code>0x18..=0x1F</code>) dengan metadata <code>source=i2c-&lt;bus&gt;@0x&lt;addr&gt;</code>.</li>
+          <li><strong>Driver Kernel Bawaan (<code>=y</code>)</strong>: <code>CONFIG_I2C_CHARDEV=y</code>, <code>CONFIG_I2C_SMBUS=y</code>, <code>CONFIG_I2C_I801=y</code>, <code>CONFIG_I2C_DESIGNWARE_*=y</code>, <code>CONFIG_GPIOLIB=y</code>, <code>CONFIG_GPIO_CDEV=y</code>, <code>CONFIG_GPIO_PCA953X=y</code>, dan <code>CONFIG_GPIO_PCF857X=y</code> aktif di <code>image/kernel.config</code> maupun <code>image/m90n-iot/kernel.config</code>.</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-hdr"><span>CLI (/system i2c &amp; /system health)</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
+          <pre><code># Daftar bus I2C/SMBus, scan aman alamat 7-bit, &amp; baca/dump register
+/system i2c print
+/system i2c scan bus=0 first=0x03 last=0x77
+/system i2c get bus=0 address=0x48 register=0x00 mode=b
+/system i2c dump bus=0 address=0x48 start=0x00 end=0xff
+
+# Temukan GPIO expander I2C secara non-destruktif (0x20..=0x27, 0x38..=0x3f)
+/system i2c m2-power action=discover
+
+# Nyalakan daya slot M.2, rescan PCIe, &amp; simpan untuk replay otomatis saat boot-init
+/system i2c m2-power action=on profile=pca9534 bus=0 address=0x20 mask=0x01 reset-pulse-ms=100 settle-ms=1500 pci-rescan=yes persist=yes
+
+# Tulis register kustom langsung (masked RMW jika mask != 0)
+/system i2c m2-power action=on profile=custom bus=0 address=0x20 output-reg=0x01 mask=0x04 value=0x04 pci-rescan=yes persist=yes
+
+# Cek sensor suhu/tegangan/kipas (thermal + hwmon + SMBus tanpa duplikasi)
+/system health print</code></pre>
+        </div>
+      </section>
+
+      <!-- 8d. 4G/5G Cellular WWAN -->
+      <section id="wwan-lte">
+        <h2>4G/5G Cellular WWAN (<code>/interface lte</code> &amp; <code>/interface lte apn</code>)</h2>
+        <p>
+          Kernel <strong>Linux <code>next-20261229</code></strong> menyertakan driver 4G/5G WWAN built-in (<code>=y</code>) dipadukan dengan engine murni Rust <code>openros_sys::wwan</code> serta staging otomatis utilitas <code>qmicli</code>, <code>mbimcli</code>, <code>usb_modeswitch</code>, dan <code>qmi-proxy</code>/<code>mbim-proxy</code> ke rootfs.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Modem / Seri</th><th>VID:PID / Bus</th><th>Driver Built-in (<code>=y</code>)</th><th>FCC Unlock</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Sierra Wireless EM7430</strong> (Cat-6 LTE-A)</td>
+                <td><code>1199:9071/9079/907b/9070</code> (USB)</td>
+                <td><code>qmi_wwan</code>, <code>cdc_mbim</code>, <code>qcserial</code></td>
+                <td>Sierra QMI DMS (<code>--dms-set-fcc-authentication</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Dell DW5821e / Foxconn T77W968</strong> (Cat-16 SDX20)</td>
+                <td><code>413c:81d7/81e0</code>, <code>0489:e0b4</code> (USB)</td>
+                <td><code>cdc_mbim</code>, <code>qmi_wwan</code>, <code>cdc_ncm</code>, <code>option</code>, <code>qcaux</code></td>
+                <td>Foxconn QMI-over-MBIM (<code>--dms-foxconn-set-fcc-authentication=0</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Fibocom L850-GL / L860-GL / FM350-GL (5G)</strong></td>
+                <td>PCIe <code>8086:7360/7560</code>, <code>14c3:4d75</code></td>
+                <td><code>iosm</code>, <code>mtk_t7xx</code>, <code>wwan</code></td>
+                <td>Otomatis sesuai driver / profil</td>
+              </tr>
+              <tr>
+                <td><strong>Quectel EC25 / EM12-G / EM160R / RM500Q / RM520N-GL, Sierra EM7455/EM7565/EM9190/EM9291, Dell DW5930e</strong></td>
+                <td>USB &amp; PCIe MHI</td>
+                <td><code>mhi_pci_generic</code>, <code>mhi_net</code>, <code>mhi_wwan_ctrl</code>, <code>mhi_wwan_mbim</code>, <code>rmnet</code>, <code>sierra_net</code>, <code>cdc_acm</code>, <code>cdc_eem</code>, <code>huawei_cdc_ncm</code>, <code>rfkill</code></td>
+                <td>Sesuai chipset (QMI/MBIM)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="code-wrap">
+          <div class="code-hdr"><span>CLI (/interface lte &amp; /interface lte apn)</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
+          <pre><code># Opsional: picu power-on slot M.2 langsung dari menu LTE
+/interface lte m2-power-on
+
+# Cek modem terdeteksi (model, VID:PID, driver, netdev, ctrl port) &amp; unlock FCC
+/interface lte print
+/interface lte fcc-unlock lte1
+
+# Kelola profil APN (profil bawaan 'default' dilindungi; password diredaksi pada /print &amp; REST GET)
+/interface lte apn add name=carrier apn=internet ip-type=ipv4v6 authentication=none use-peer-dns=yes add-default-route=yes
+/interface lte set lte1 apn-profile=carrier auto-fcc-unlock=yes
+/interface lte enable lte1
+/interface lte monitor lte1</code></pre>
+        </div>
+      </section>
+
+      <!-- 8e. FTLC 0.5.10 Native Helpers & Benchmarks -->
+      <section id="ftlc-helpers">
+        <h2>FTLC 0.5.10 Default Native Helpers &amp; Verified Benchmarks</h2>
+        <p>
+          Karena seluruh 18 crate Rust menegakkan <code>#![forbid(unsafe_code)]</code>, keempat helper <em>kernel-boundary</em> C23 di <code>native/</code> (<code>openros-romon-tx</code> + mode pipa persisten <code>--stream</code>, <code>openros-romon-rx</code>, <code>openros-torch-cap</code> sebagai backend default <code>/tool/torch</code> dengan fallback <code>tcpdump</code>, dan <code>openros-rawio</code> untuk VRRP/L2/EoIP) dikompilasi secara <strong>default menggunakan <a href="https://github.com/rysana-os/ftlc" target="_blank" rel="noopener">FTLC 0.5.10</a></strong> menjadi ELF statis x86-64 tanpa dependensi <code>.so</code> (fallback otomatis: <code>OPENROS_CC</code> → <code>ftlc</code> → <code>musl-gcc</code> → <code>gcc</code> → <code>clang</code>).
+        </p>
+        <p>
+          Pengukuran terverifikasi via <code>bash native/bench-ftlc.sh</code> (<code>build/ftlc-bench.json</code>, <code>2026-12-31T17:57:55Z</code>) pada <code>Intel(R) Xeon(R) CPU @ 2.30GHz</code> (4 core), <code>Ubuntu 24.04.5 LTS</code> (<code>Linux 6.18.65 x86_64</code>), <code>ftlc 0.5.10</code> vs <code>gcc 13.3.0</code> vs <code>clang 18.1.3</code>:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Metrik</th><th>FTLC (default, statis)</th><th>GCC (dinamis)</th><th>GCC (<code>-static</code>)</th><th>Clang (dinamis)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Compile cold (4 helper)</strong></td><td><strong>112.21 ms</strong> (7.69x)</td><td>862.42 ms</td><td>1086.49 ms</td><td>1017.47 ms</td></tr>
+              <tr><td><strong>Compile cache (<code>FTLC_CACHE=1</code>)</strong></td><td><strong>16.44 ms</strong> (52.46x)</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><td><strong>Total ukuran biner (stripped)</strong></td><td><strong>52.8 KiB</strong> (54,080 B)</td><td>60.5 KiB</td><td>2852.1 KiB (54.0x)</td><td>61.2 KiB</td></tr>
+              <tr><td><strong>Latensi startup (<code>--help</code> × 200)</strong></td><td><strong>0.895 ms/exec</strong> (2.81x)</td><td>2.517 ms/exec</td><td>2.120 ms/exec</td><td>2.636 ms/exec</td></tr>
+              <tr><td><strong>Torch PCAP (<code>200k</code> frame)</strong></td><td><strong>28.57 Mfps</strong> (2179.5 MiB/s)</td><td>17.82 Mfps (1359.6 MiB/s)</td><td>19.03 Mfps (1451.8 MiB/s)</td><td>22.36 Mfps (1705.7 MiB/s)</td></tr>
+              <tr><td><strong>EoIPv4 encap+decap (<code>2M</code> × 64 B)</strong></td><td><strong>73.13 Mfps</strong> (37.44 Gbps)</td><td>80.65 Mfps (41.29 Gbps)</td><td>78.77 Mfps (40.33 Gbps)</td><td>69.14 Mfps (35.40 Gbps)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Semua 4 toolchain menghasilkan checksum deterministik identik <code>csum=0x00000000350ac140</code>. Lihat detail lengkap di <code>docs/FTLC.md</code>.
+        </p>
+      </section>
+
+      <!-- 8f. Lenovo ThinkCentre M90n-1 Nano IoT -->
+      <section id="m90n-iot">
+        <h2>Lenovo ThinkCentre M90n-1 Nano IoT Bare-Metal Profile</h2>
+        <p>
+          Profil build bare-metal khusus <strong>Lenovo ThinkCentre M90n-1 Nano IoT</strong> (Whiskey Lake-U fanless, Machine Types <code>11AH</code>/<code>11AJ</code>/<code>11AM</code>/<code>11AS</code>) melalui <code>bash image/build-m90n-iot.sh</code> menghasilkan Hybrid BIOS/UEFI <strong>ISO</strong>, image <strong>Direct-Flash USB</strong> GPT UEFI (<code>-usb.img</code> / <code>-usb.img.xz</code>), dan paket upgrade <strong><code>.orospkg</code></strong> dengan penomoran <strong><code>0.8.10-WO-next-20261229</code></strong> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>).
+        </p>
+        <ul>
+          <li><strong>Kernel Monolitik (<code>CONFIG_MODULES=n</code>)</strong>: <code>7.4.0-next-20261229-openros-m90n-iot</code> dengan built-in Intel I219-LM (<code>e1000e</code>), Realtek RTL8111H &amp; RTL8125B (<code>r8169</code> + <code>rtl_nic</code>), SE30 IO Box 2× RTL8153B (<code>r8152</code>), dual M.2 NVMe (<code>nvme</code> + <code>nvme_hwmon</code>), dual front RS-232 (<code>ttyS0</code>/<code>ttyS1</code>), sensor termal fanless (<code>coretemp</code>, <code>int340x_thermal</code>), I2C/SMBus + GPIO expander, driver 4G/5G WWAN, Intel TCO watchdog, dan TPM 2.0.</li>
+          <li><strong>Pengaturan BIOS Wajib (F1)</strong>: <code>Secure Boot = Disabled</code>, <code>Windows Modern Standby = Disabled</code> (mencegah S0ix memutus daya slot M.2 WWAN), <code>LTE Support = For Linux</code>, dan <code>After Power Loss = Power On</code>.</li>
+          <li><strong>Installer NVMe &amp; Hardening</strong>: Menyertakan <code>/sbin/openros-m90n-install</code> (melindungi USB boot stick aktif dari penimpaan), <code>v0.8.0</code> adaptive <code>tmpfs</code>/<code>zram</code>, <code>v0.8.5</code> console <code>--login</code>, dan PR #27 persistent Dropbear SSH host keys di <code>/rw/etc/dropbear</code>.</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-hdr"><span>Bash (Flash USB &amp; Install NVMe)</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
+          <pre><code># Flash Direct-USB Image ke flashdisk (ganti /dev/sdX!)
+xz -dc build/openros-karatan-m90n-iot-*-x86_64-usb.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+
+# Atau bangun ulang image M90n-1 IoT dari source (0.8.10-WO-next-20261229)
+bash image/build-m90n-iot.sh
+
+# Instalasi langsung ke SSD M.2 internal dari live boot
+/sbin/openros-m90n-install --disk /dev/nvme0n1 --yes</code></pre>
+        </div>
+      </section>
+
       <!-- 9. Monitoring & Tools -->
       <section id="monitoring">
         <h2>SNMP, Traffic Flow &amp; Tools</h2>
@@ -893,7 +1039,7 @@
         <h3>Tools Diagnostik</h3>
         <ul>
           <li><code>/ping 1.1.1.1 count=4</code> dan <code>/tool traceroute 8.8.8.8</code></li>
-          <li><code>/tool torch interface=ether1</code> (pemantauan traffic live per src/dst/port)</li>
+          <li><code>/tool torch interface=ether1</code> (default backend statis FTLC <code>openros-torch-cap</code> dengan fallback <code>tcpdump</code>)</li>
           <li><strong>Speed Test</strong>, <strong>Bandwidth Test Server</strong>, <strong>Netwatch</strong>, <strong>Traffic Monitor</strong>, <strong>Packet Sniffer</strong> (<code>.pcap</code>), <strong>Email SMTP</strong>, dan <strong>PPPoE AC Scan</strong>.</li>
         </ul>
       </section>
@@ -902,28 +1048,32 @@
       <section id="upgrade">
         <h2>Upgrade Sistem &amp; Rollback</h2>
         <p>
-          OpenROS-Rust menerapkan upgrade atomik pada <code>system.sqfs</code> saat reboot dengan cadangan otomatis
-          <code>system.sqfs.bak</code>. Seluruh konfigurasi, kunci SSH, sertifikat, dan file di <code>/rw</code> tetap utuh.
+          OpenROS-Karatan menerapkan upgrade atomik pada <code>system.sqfs</code> saat reboot dengan cadangan otomatis
+          <code>system.sqfs.bak</code>. Seluruh konfigurasi, kunci SSH (<code>/rw/etc/dropbear</code>), sertifikat, dan file di <code>/rw</code> tetap utuh.
         </p>
 
-        <h3>Upgrade Online (GitHub Releases)</h3>
+        <h3>Upgrade Online dengan Live Progress &amp; Cancel (<code>v0.8.10</code>)</h3>
+        <p>
+          Mulai <strong>v0.8.10</strong>, <code>/system package update</code> menjalankan unduhan non-blocking dengan progres real-time (<code>Content-Length</code>, persentase, kecepatan <code>MiB/s</code>, status verifikasi SHA-256) serta pembatalan instan (<strong>Cancel</strong> / <code>Ctrl+C</code>) di CLI/SSH/PTY, WinBox 4 (<code>[24, 24]</code>), dan WebFig (<strong>System → Packages → Check For Updates</strong>).
+        </p>
         <div class="code-wrap">
           <div class="code-hdr"><span>CLI</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
           <pre><code>/system package update check-for-updates
-/system package update install</code></pre>
+/system package update install
+/system package update cancel</code></pre>
         </div>
         <p>
-          Atau melalui WinBox 4: <strong>System → Packages → Check For Updates → Download&amp;Install</strong>.
+          Atau melalui WinBox 4 / WebFig: <strong>System → Packages → Check For Updates → Download &amp; Install</strong> (dengan tombol <strong>Cancel</strong> langsung).
         </p>
 
         <h3>Upgrade Offline (SCP/SFTP) &amp; Downgrade</h3>
         <ul>
-          <li><strong>Offline</strong>: Upload file <code>openros-rust-&lt;versi&gt;-x86_64.orospkg</code> ke menu <strong>Files</strong> (lewat WinBox 4, WebFig, atau <code>scp</code>/<code>sftp</code>), lalu jalankan <code>/system package upgrade</code> dan <code>/system reboot</code>.</li>
+          <li><strong>Offline</strong>: Upload file <code>openros-rust-&lt;versi&gt;-x86_64.orospkg</code> (atau <code>openros-karatan-m90n-iot-&lt;versi&gt;-x86_64.orospkg</code>) ke menu <strong>Files</strong> (lewat WinBox 4, WebFig, atau <code>scp</code>/<code>sftp</code>), lalu jalankan <code>/system package upgrade</code> dan <code>/system reboot</code>.</li>
           <li><strong>Rollback / Downgrade</strong>: Jalankan <code>/system package downgrade</code> (atau tombol <strong>Downgrade</strong> di WinBox) untuk kembali ke versi sebelumnya.</li>
         </ul>
         <div class="code-wrap">
           <div class="code-hdr"><span>SCP dari Host</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
-          <pre><code>scp openros-rust-0.8.5-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
+          <pre><code>scp openros-rust-0.8.10-WO-next-20261229-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
         </div>
       </section>
 
@@ -1035,17 +1185,29 @@
       <section id="security-cve-kev">
         <h2>Security — SBOM, CVE &amp; CISA KEV</h2>
         <p>
-          Mulai <strong>v0.4.11</strong>, setiap image OpenROS-Rust menanamkan <strong>CycloneDX 1.5 SBOM</strong> (<code>/etc/openros/sbom.json</code>) yang memetakan seluruh <strong>Rust crates</strong> (<code>Cargo.lock</code>), <strong>daemon &amp; shared library sistem</strong> (<code>openssl</code>, <code>curl</code>, <code>glibc</code>, <code>dropbear</code>, <code>bird3</code>, <code>frr</code>, <code>accel-ppp</code>, <code>strongswan</code>, <code>nftables</code>, dll.), serta <strong>Linux 7.3 LTS Kernel</strong>.
+          Setiap image OpenROS-Karatan menanamkan <strong>CycloneDX 1.5 SBOM</strong> (<code>/etc/openros/sbom.json</code>) yang memetakan seluruh <strong>Rust crates</strong> (<code>Cargo.lock</code>), <strong>daemon &amp; shared library sistem</strong> (<code>openssl</code>, <code>curl</code>, <code>glibc</code>, <code>dropbear</code>, <code>bird3</code>, <code>frr</code>, <code>accel-ppp</code>, <code>strongswan</code>, <code>nftables</code>, dll.), serta <strong>Linux <code>next-20261229</code> Kernel</strong>.
         </p>
-        <h3>Adaptive Memory, Firewall Resilience, SFP DDM &amp; WebFig Fixes (v0.7.21–v0.8.5)</h3>
+        <h3>Security Hardening, Live Update &amp; Auth Improvements (v0.8.2–v0.8.10)</h3>
         <ul>
-          <li><strong>Adaptive Memory &amp; OOM Protection (v0.8.5)</strong>: Tier <code>conntrack</code> khusus RAM 128 MB (<code>&le; 192 MiB &rarr; 16.384</code> entri, <code>hashsize</code> <code>[4.096 .. 1.048.576]</code>), <code>tmpfs</code> adaptif berbasis persen <code>MemTotal</code> (<code>/run</code>, <code>/tmp</code>, <code>/mnt/overlay</code>, fallback <code>/rw</code>), perluasan <code>zram</code> swap hingga <code>&lt; 512 MiB</code> RAM + <code>vm.swappiness=60</code>, proteksi <code>oom_score_adj</code> (<code>openrosd</code>/<code>dropbear</code> <code>-500</code>, <code>BIRD 3</code>/<code>FRR</code>/<code>charon</code> <code>-200</code>), serta peringatan dini <code>system,warning</code> ke <code>/log</code> bila <code>MemAvailable &lt; max(16 MiB, 10% RAM)</code>.</li>
+          <li><strong>Live Package Update Progress &amp; Cancel (v0.8.10)</strong>: Polling <code>curl</code> non-blocking dengan <code>Content-Length</code>, persentase, kecepatan (<code>MiB/s</code>), verifikasi SHA-256, dan pembatalan global (<strong>Cancel</strong> / <code>Ctrl+C</code>) di CLI/SSH/PTY, WinBox 4 (<code>[24, 24]</code>), dan WebFig (<code>System → Packages → Check For Updates</code>, <code>GET /rest/system/package/update/status</code>, <code>POST /rest/system/package/update/action</code>).</li>
+          <li><strong>Event-Script User-Mgmt Lock, Log Masking, Self-Group Lock &amp; Persistent SSH Host Keys (v0.8.9 — PR #27, @idpanyoet)</strong>: Memblokir mutasi <code>/user</code> dan <code>/user/group</code> dari <code>scheduler</code>, <code>netwatch</code>, dan <code>traffic-monitor</code>; menyamarkan rahasia di dalam parameter skrip pada <code>/log</code>; mencegah akun mengubah <code>group</code> dirinya sendiri; serta bind-mount <code>/rw/etc/dropbear</code> → <code>/etc/dropbear</code> agar SSH host keys bertahan lintas reboot (juga dimirror ke <code>image/build-m90n-iot.sh</code>).</li>
+          <li><strong>REST API HTTP <code>GET</code> Read-Only Enforcement (v0.8.8)</strong>: Menolak setiap permintaan <code>GET /rest/...</code> yang mengandung <code>=</code> atau segmen mutasi/aksi (<code>add</code>, <code>set</code>, <code>remove</code>, <code>enable</code>, <code>disable</code>, <code>reboot</code>, <code>fcc-unlock</code>, <code>m2-power-on</code>, dll.) dengan <code>405 Method Not Allowed</code>.</li>
+          <li><strong><code>traffic-monitor</code> &amp; <code>netwatch</code> <code>owner</code> Enforcement (v0.8.7)</strong>: Menjalankan event script ketat sebagai <code>owner</code> asli (tanpa bypass <code>"admin"</code>), selalu menimpa <code>owner = actor</code> via CLI/REST, serta membersihkan spam log WinBox <code>[65]</code>.</li>
+          <li><strong>SSH <code>pbkdf2_sha256</code> Double-Hash Fix (v0.8.6)</strong>: Menyimpan hash <code>$6$</code> terpisah pada field <code>ssh-hash</code> (diredaksi di semua endpoint) agar login Dropbear SSH konsisten tanpa double-hash dan tetap nol plaintext di disk.</li>
+          <li><strong>Scheduler Privilege Fix, Console Login, ROSAPI Redaction &amp; Policy Gate (v0.8.5 — PR #23, @AASHS25)</strong>: Menghapus bypass <code>"scheduler"</code> pada <code>actor_has_policy()</code>, mewajibkan login konsol fisik/serial (<code>openrosd cli --login</code> + lockout lokal), menyaring field rahasia di ROSAPI (<code>8728</code>/<code>8729</code>), menerapkan gerbang <code>Policy::Policy</code> pada raw config BIRD/HAProxy &amp; aksi container, dan menambahkan <code>SECURITY.md</code>.</li>
+          <li><strong>Container Sandbox, REST Secret Redaction &amp; Strict Hash Validation (v0.8.4 — PR #20/#21/#22, @AASHS25)</strong>: Membatasi <code>resolve_root_dir()</code> container hanya dalam <code>CONTAINERS_DIR</code>, meredaksi field rahasia (<code>is_secret_param_key()</code>, termasuk <code>password</code> pada <code>/interface lte apn</code>) pada REST <code>GET</code>, serta validasi struktur hash password secara ketat.</li>
+          <li><strong>Web XSS/CRLF Hardening &amp; <code>Files</code> Sandbox (v0.8.3 — PR #18 @bembenk18, PR #19 @AASHS25)</strong>: Escaping penuh pada <code>/userman</code> &amp; WebFig, header keamanan (<code>nosniff</code>, <code>SAMEORIGIN</code>, <code>same-origin</code>), perbaikan <code>POST /rest/user-manager/reload</code>, dan pembatasan <code>resolve_file_path()</code> ke <code>files_dir</code>.</li>
+          <li><strong>No Plaintext Passwords At-Rest &amp; Honest <code>/system/license</code> (v0.8.2 — Issue #17)</strong>: Penyimpanan hash <code>pbkdf2_sha256$...</code> + <code>winbox-verifier</code> EC-SRP5 (nol plaintext di disk) serta tampilan lisensi MIT <code>/system/license</code> dengan <code>software-id</code> persisten (<code>/rw/etc/openros/software-id</code>).</li>
+        </ul>
+        <h3>MIT Notices, Adaptive Memory, Firewall Resilience, SFP DDM &amp; WebFig Fixes (v0.7.21–v0.8.1)</h3>
+        <ul>
+          <li><strong>MIT License Notices &amp; <code>rustls-pemfile</code> Removal (v0.8.1 — Issue #16, PR #15 @AASHS25)</strong>: Membundel <code>LICENSE</code> &amp; <code>THIRD_PARTY_NOTICES.md</code> ke <code>/usr/share/doc/openros/</code> di setiap image dan migrasi TLS ROSAPI ke <code>rustls::pki_types::pem::PemObject</code>.</li>
+          <li><strong>Adaptive Memory &amp; OOM Protection (v0.8.0 — PR #14 @AASHS25)</strong>: Tier <code>conntrack</code> khusus RAM 128 MB (<code>&le; 192 MiB &rarr; 16.384</code> entri, <code>hashsize</code> <code>[4.096 .. 1.048.576]</code>), <code>tmpfs</code> adaptif berbasis persen <code>MemTotal</code> (<code>/run</code>, <code>/tmp</code>, <code>/mnt/overlay</code>, fallback <code>/rw</code>), perluasan <code>zram</code> swap hingga <code>&lt; 512 MiB</code> RAM + <code>vm.swappiness=60</code>, proteksi <code>oom_score_adj</code> (<code>openrosd</code>/<code>dropbear</code> <code>-500</code>, <code>BIRD 3</code>/<code>FRR</code>/<code>charon</code> <code>-200</code>), serta peringatan dini <code>system,warning</code> ke <code>/log</code> bila <code>MemAvailable &lt; max(16 MiB, 10% RAM)</code>.</li>
           <li><strong>SFP/SFP+/SFP28 DDM Diagnostics (v0.7.23 — PR #13, @AASHS25)</strong>: Perintah <code>/interface ethernet monitor</code> menampilkan seluruh field <code>sfp-*</code> (identitas, vendor, panjang link, suhu, tegangan, bias Tx, daya Tx/Rx dBm, <code>sfp-rx-loss</code>, <code>sfp-tx-fault</code>, <code>eeprom-checksum</code>) via <code>ethtool</code> generic-netlink murni safe Rust (SFF-8472, <code>CONFIG_ETHTOOL_NETLINK=y</code>).</li>
           <li><strong>WebFig UI Fixes (v0.7.22 — PR #12, @idpanyoet)</strong>: Menghilangkan kedipan login saat sesi tersimpan aktif, memperbaiki kolom tabel <code>Interfaces</code> saat dicentang/urut/filter, dan menyinkronkan checkbox select-all header.</li>
           <li><strong>Firewall Boot Resilience (v0.7.21 — Issue #9)</strong>: Migrasi otomatis <code>place-before</code> lama saat load config/backup (IPv4 &amp; IPv6), penerapan ruleset resilient agar 1 aturan invalid tidak mematikan seluruh firewall, dan logging seluruh error/warning ke <code>stderr</code> &amp; <code>/log</code>.</li>
-          <li><strong>Clippy Cleanup (PR #14, @AASHS25)</strong>: Menggunakan <code>tick.is_multiple_of(8)</code> pada loop daemon.</li>
         </ul>
-        <h3>Security &amp; Stability Hardening + RoMON (v0.6.0–v0.8.5)</h3>
+        <h3>Security &amp; Stability Hardening + RoMON (v0.6.0–v0.7.20)</h3>
         <ul>
           <li><strong>100% Audit Remediation (253 / 253)</strong>: Seluruh 8 Critical, 127 High, dan 118 Medium telah diselesaikan (termasuk PR #6 boot 128 MB RAM, PR #8 Hotspot <code>table inet openros_hotspot</code> &amp; <code>CONFIG_NFT_FIB_*</code>, dan PR #11 kompatibilitas aplikasi MikroTik Android).</li>
           <li><strong>RBAC &amp; Management Plane</strong>: Penegakan <code>Policy::Write</code>/<code>Policy::Policy</code> terpusat di CLI/SSH, WinBox 4, WebFig/REST, dan RouterOS API; penyamaran otomatis password/secret/PSK pada <code>/log</code>; <code>config.json</code> mode <code>0600</code>; manajemen listener dinamis <code>/ip service</code> (<code>winbox</code>, <code>www</code>, <code>www-ssl</code>, <code>api</code>, <code>api-ssl</code>, <code>ssh</code>) dengan filter CIDR <code>address=</code> di semua protokol; serta verifikasi SHA-256 murni Rust saat mengunduh paket <code>.orospkg</code>.</li>
@@ -1061,7 +1223,7 @@
         </ul>
         <h3>Portal Web MRTG (<code>/graphs/</code>) &amp; User Manager (<code>/userman</code>)</h3>
         <p>
-          OpenROS-Rust menyediakan portal web bawaan yang konsisten dengan tampilan WebFig (Light/Dark mode tersinkron + shortcut di Top Bar &amp; Sidebar):
+          OpenROS-Karatan menyediakan portal web bawaan yang konsisten dengan tampilan WebFig (Light/Dark mode tersinkron + shortcut di Top Bar &amp; Sidebar):
           <strong><code>/graphs/</code></strong> (alias <code>/graph</code>, <code>/mrtg</code>) untuk grafik MRTG SVG Daily/Weekly/Monthly/Yearly (Interface, CPU, RAM, HDD, Queue),
           serta <strong><code>/userman</code></strong> (alias <code>/um</code>) untuk Admin Management &amp; Customer Self-Service.
         </p>
@@ -1085,7 +1247,7 @@ python3 scripts/cve_kev_audit.py --generate-sbom --scan \
 # 2. Fast-Rebuild terarah (tanpa compile ulang seluruh lapisan)
 sudo bash scripts/fast-security-rebuild.sh --rust-only &lt;nama-crate&gt; --audit
 sudo bash scripts/fast-security-rebuild.sh --libs-only openssl curl --audit
-sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</code></pre>
+sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</code></pre>
         </div>
         <p>
           Workflow GitHub Actions <code>.github/workflows/security-cve-kev.yml</code> juga berjalan otomatis <strong>setiap hari (02:00 UTC)</strong> untuk mendeteksi CVE/CISA KEV baru dan mengunggah artefak SBOM + laporan Markdown/JSON.
@@ -1097,8 +1259,8 @@ sudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit</code></pre>
         <h2>Referensi REST API</h2>
         <p>
           REST API menggunakan <strong>HTTP Basic Auth</strong> sesuai tabel <code>/user</code>.
-          Untuk permintaan tulis (<code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>) dari browser,
-          sertakan header CSRF <code>X-OpenROS-Request: 1</code>.
+          Mulai <strong>v0.8.8</strong>, segala permintaan <code>GET</code> yang mengandung <code>=</code> atau segmen mutasi/aksi (termasuk <code>fcc-unlock</code> &amp; <code>m2-power-on</code>) ditolak dengan <code>405 Method Not Allowed</code>, dan field rahasia (termasuk <code>password</code> pada <code>/interface lte apn</code>) diredaksi pada respons baca.
+          Untuk permintaan tulis (<code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>), sertakan header CSRF <code>X-OpenROS-Request: 1</code>.
         </p>
         <div class="code-wrap">
           <div class="code-hdr"><span>Shell (curl)</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
@@ -1135,13 +1297,23 @@ curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/j
 curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/json" \
   -d '{"action":"reload"}' http://192.168.88.1/rest/routing/frr/action
 
-# Status live Accel-PPP (BRAS), CAPsMAN, User Manager &amp; Security SBOM/CVE/KEV
+# Status live Accel-PPP (BRAS), CAPsMAN, User Manager, Live Update &amp; Security SBOM/CVE/KEV
 curl -u admin: http://192.168.88.1/rest/ppp/accel/status
 curl -u admin: http://192.168.88.1/rest/caps-man/status
 curl -u admin: http://192.168.88.1/rest/user-manager/status
+curl -u admin: http://192.168.88.1/rest/system/package/update/status
 curl -u admin: http://192.168.88.1/rest/system/security/sbom
 curl -u admin: http://192.168.88.1/rest/system/security/cve-kev
-curl -X POST -u admin: -H "X-OpenROS-Request: 1" http://192.168.88.1/rest/system/security/cve-kev/scan</code></pre>
+curl -X POST -u admin: -H "X-OpenROS-Request: 1" http://192.168.88.1/rest/system/security/cve-kev/scan
+
+# Pure-Rust I2C / SMBus, System Health &amp; 4G/5G LTE
+curl -u admin: http://192.168.88.1/rest/system/i2c
+curl -u admin: http://192.168.88.1/rest/system/health
+curl -u admin: http://192.168.88.1/rest/interface/lte
+curl -u admin: http://192.168.88.1/rest/interface/lte/apn
+curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/json" \
+  -d '{"bus":0,"address":"0x48","register":"0x01","value":"0x00","mode":"b"}' \
+  http://192.168.88.1/rest/system/i2c/set</code></pre>
         </div>
       </section>
 
@@ -1166,23 +1338,27 @@ safe-mode release
 /redo</code></pre>
         </div>
 
-        <h3>Build ISO &amp; Paket dari Source</h3>
-        <p>Pada host Linux x86_64 dengan toolchain Rust (<code>x86_64-unknown-linux-musl</code>):</p>
+        <h3>Build ISO, USB IMG &amp; Paket dari Source (<code>0.8.10-WO-next-20261229</code>)</h3>
+        <p>Pada host Linux x86_64 dengan toolchain Rust (<code>x86_64-unknown-linux-musl</code>) dan <code>ftlc 0.5.10</code> (atau fallback <code>musl-gcc</code>/<code>gcc</code>/<code>clang</code>):</p>
         <div class="code-wrap">
           <div class="code-hdr"><span>Bash</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
-          <pre><code>git clone https://github.com/dionipe/OpenROS-Rust.git
-cd OpenROS-Rust
-cargo test
+          <pre><code>git clone https://github.com/wenasong/OpenROS-Karatan.git
+cd OpenROS-Karatan
+bash native/build-ftlc.sh
+OPENROS_TORCH_CAP_BIN="$PWD/build/native/openros-torch-cap" cargo test --workspace
 
-# Bangun ISO BIOS/UEFI + paket upgrade core (.orospkg)
+# Bangun ISO BIOS/UEFI generik + paket upgrade core (.orospkg) -> 0.8.10-WO-next-20261229
 sudo bash image/build.sh
+
+# Bangun image Lenovo ThinkCentre M90n-1 Nano IoT (ISO + Direct-Flash USB .img/.img.xz + .orospkg)
+bash image/build-m90n-iot.sh
 
 # Bangun seluruh 8 paket ekstra modular
 sudo bash image/build-all-extra-pkgs.sh</code></pre>
         </div>
 
         <div class="doc-footer">
-          <span>OpenROS-Rust adalah proyek independen dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.</span>
+          <span>OpenROS-Karatan adalah fork independen dari OpenROS-Rust (MIT License) dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.</span>
           <a href="index.html">← Kembali ke Beranda</a>
         </div>
       </section>

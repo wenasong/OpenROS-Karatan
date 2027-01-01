@@ -12,8 +12,8 @@ Using **FTLC** as the default compiler for `native/` provides four concrete adva
 
 1. **Zero-dependency static x86-64 ELFs out of the box**: FTLC compiles C23 directly into standalone statically linked x86-64 binaries with its bundled libc—requiring neither `musl-tools` nor glibc `libc.a`.
 2. **Tiny rootfs footprint**: All four helpers combined weigh **52.8 KiB** (`54,080` bytes)—**54.0x smaller** than GCC `-static` (`2,852.1 KiB`) and even smaller than stripped dynamic glibc builds (`60.5 KiB` GCC / `61.2 KiB` Clang) while needing zero runtime `.so` libraries.
-3. **Instant builds**: Compiling all four helpers takes **118.77 ms** cold (**8.16x faster** than GCC dynamic) and **16.99 ms** with `FTLC_CACHE=1` (**57.03x faster**).
-4. **Fast startup & wire-speed data path**: Process spawn latency drops to **1.062 ms/exec** (**2.65x faster** than dynamic GCC), while `openros-torch-cap` streams PCAP records at **23.12 Mfps (1,764.1 MiB/s)** and `openros-rawio` processes EoIPv4 encap+decap at **74.77 Mfps (38.28 Gbps)**.
+3. **Instant builds**: Compiling all four helpers takes **112.21 ms** cold (**7.69x faster** than GCC dynamic) and **16.44 ms** with `FTLC_CACHE=1` (**52.46x faster**).
+4. **Fast startup & wire-speed data path**: Process spawn latency drops to **0.895 ms/exec** (**2.81x faster** than dynamic GCC), while `openros-torch-cap` streams PCAP records at **28.57 Mfps (2,179.5 MiB/s)** and `openros-rawio` processes EoIPv4 encap+decap at **73.13 Mfps (37.44 Gbps)**.
 
 All `native/*.c` sources define minimal `#ifndef`-guarded Linux ABI structures (`struct sockaddr_ll`, `struct packet_mreq`, `struct ifreq`, `IFF_TAP`, `IFF_NO_PI`, `TUNSETIFF`) and install `SIGINT`/`SIGTERM` handlers via `sigaction` with `sa_flags = 0` so blocking syscalls return `EINTR` cleanly on shutdown. Every file compiles with zero warnings under `-Wall -Wextra -Werror` across `ftlc`, `musl-gcc`, `gcc`, and `clang`, and passes FTLC's UndefinedBehaviorSanitizer (`-fsanitize=undefined`).
 
@@ -119,7 +119,7 @@ All four helpers are installed to `/sbin/` inside the router rootfs by [`image/b
 
 ### 3.5 CI & Image Integration
 
-- **Image build ([`image/build.sh`](../image/build.sh))**: Calls `bash "$ROOT/native/build-ftlc.sh" "$ROOTFS_DIR/sbin"` so all four FTLC-built static helpers are bundled into `/sbin/` of every ISO, `.qcow2`, and `.orospkg` image (falling back cleanly if `ftlc` is not installed on the build host).
+- **Image builds ([`image/build.sh`](../image/build.sh) & [`image/build-m90n-iot.sh`](../image/build-m90n-iot.sh))**: Both builders (targeting upstream `v0.8.10` / fork release `0.8.10-WO-next-20261229`) invoke `bash "$ROOT/native/build-ftlc.sh" "$ROOTFS_DIR/sbin"` so all four FTLC-built static helpers are bundled into `/sbin/` of every ISO, USB `.img`, `.qcow2`, and `.orospkg` image (falling back cleanly if `ftlc` is not installed on the build host).
 - **GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))**:
   - `lint-and-test` syntax-checks `native/build-ftlc.sh` and `native/bench-ftlc.sh` with `bash -n` alongside `cargo fmt`, `cargo clippy`, and `cargo test --workspace`.
   - `native-helpers-ftlc` downloads the latest `rysana-os/ftlc` `ftlc-x64-linux` release verified against `checksums.txt`, runs `bash native/build-ftlc.sh build/native`, asserts that all four binaries are `ELF 64-bit LSB executable, x86-64` and `statically linked`, and executes `openros-torch-cap --self-test 1000` and `openros-rawio --bench-eoip 100000`.
@@ -207,7 +207,7 @@ FTLC is intentionally scoped to OpenROS-Karatan's standalone C23 kernel-boundary
 | Component | Default Toolchain | Rationale |
 | --- | --- | --- |
 | `native/openros-{romon-tx,romon-rx,torch-cap,rawio}.c` | **FTLC** (fallback: `musl-gcc` → `gcc` → `clang`) | Small standalone C23 raw-socket/TAP helpers; zero-dependency static x86-64 ELFs, 52.8 KiB total, sub-120 ms cold builds. |
-| `openrosd` & workspace crates (`crates/*`, `bin/openrosd`) | **`rustc` / Cargo** (`musl` static release targets) | Core RouterOS-compatible control plane, WinBox 4, REST/WebFig, CLI, firewall, daemons (`#![forbid(unsafe_code)]`, Rust edition 2024). |
+| `openrosd` & workspace crates (`crates/*`, `bin/openrosd`, `v0.8.10`) | **`rustc` / Cargo** (`musl` static release targets) | Core RouterOS-compatible control plane, WinBox 4, REST/WebFig, CLI, firewall, daemons (`#![forbid(unsafe_code)]`, Rust edition 2024). |
 | `ring` (TLS/crypto dependency in `rustls`) | **GCC / Clang** (via Cargo `cc` build script) | Contains hand-tuned assembly and BoringSSL-derived C primitives managed by Cargo's build script. |
 | Linux `next-20261229` (`linux-next`) kernel & `.ko` NIC modules | **GCC** (Linux Kbuild) | Kernel Kbuild, eBPF/XDP infrastructure, and enterprise NIC drivers require the supported kernel C toolchain. |
 | Third-party C/C++ daemons (`accel-ppp`, BIRD 3, FRR, strongSwan, BusyBox, Dropbear, `crun`) | **GCC / Clang** (upstream/distro builds) | Large autotools/CMake upstream projects targeting full glibc/POSIX/dynamic plugin ABIs. |
@@ -216,5 +216,6 @@ FTLC is intentionally scoped to OpenROS-Karatan's standalone C23 kernel-boundary
 
 ## Related Documentation
 
-- [README.md](../README.md) — Project overview, workspace layout, and quick-start build instructions
+- [README.md](../README.md) — OpenROS-Karatan fork overview, workspace layout, and `0.8.10-WO-next-20261229` build instructions
+- [docs/LENOVO_M90N_IOT.md](LENOVO_M90N_IOT.md) — Lenovo ThinkCentre M90n-1 Nano IoT bare-metal profile, BIOS, WWAN & NVMe installer guide
 - [docs/USER_GUIDE.md](USER_GUIDE.md) — Panduan pengguna lengkap OpenROS-Rust (Bahasa Indonesia)
