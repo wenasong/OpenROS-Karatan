@@ -12,6 +12,7 @@
 
 > **Quick Links**
 > - **OpenROS-Karatan Releases (`-WO-[KERNEL]` ISO / USB IMG / `.orospkg`)**: https://github.com/wenasong/OpenROS-Karatan/releases/latest
+> - **Tailscale Connector (Exit Node + Funnel + WinBox 4 GUI) Guide**: [docs/TAILSCALE.md](docs/TAILSCALE.md)
 > - **MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`, MIPSBE 16 MB SPI) Guide**: [docs/MIKROTIK_RBMAP2ND.md](docs/MIKROTIK_RBMAP2ND.md)
 > - **Lenovo ThinkCentre M90n-1 Nano IoT Guide**: [docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md)
 > - **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
@@ -114,6 +115,12 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 - **Pure-Rust RouterBOARD & MTD Module (`crates/openros-sys/src/routerboard.rs`)**: Exposes `/system routerboard print|poe-out|usb-power-reset` (read-only `print`, `Policy::Write` + HTTP `GET` `405` guard on `poe-out` & bounded `100..=10000` ms `usb-power-reset`).
 - **MIPSBE Cross-Builder & Safe Flash Installer (`image/build-rbmap2nd.sh`, `image/rbmap2nd/*`)**: Authentic QCA9533/QCA9531 16 MB SPI DTS (`74HC595` CS1, `ath9k`, `switch-phy-swap`, `gpio 14` PoE-Out, `gpio_ext 5` USB power), BOOTP/TFTP helper (`image/rbmap2nd/netboot-server.sh`), and `/sbin/openros-rbmap2nd-install` enforcing `<= 15,232 KiB` (`>= 1 MiB` JFFS2 reserve) while never touching `routerboot`/`hard_config`/`soft_config`.
 - See **[docs/MIKROTIK_RBMAP2ND.md](docs/MIKROTIK_RBMAP2ND.md)** for full hardware matrix, cross-build prerequisites, BOOTP/TFTP netboot steps, and MikroTik Netinstall recovery.
+
+### G. Tailscale Connector (Exit Node, Funnel, Subnet Router & Headscale) + Native WinBox 4 GUI
+
+- **Pure-Rust Controller (`crates/openros-vpn/src/tailscale.rs`)**: Supports 4 modes (`connector`, `exit-node`, `funnel`, `exit-node+funnel`), Subnet Router (`advertise-routes=`), Exit Node client (`use-exit-node=`), Headscale (`login-server=https://...`), public Funnel (`443`/`8443`/`10000`) & tailnet-only Serve rules, `0700` state dir, bounded 15s timeouts, and `TS_AUTHKEY` env passing (zero `auth-key` leakage in `argv`, `print`, `/export`, REST, WinBox, or `/log`).
+- **Native WinBox 4 GUI (`gui/tailscale.jg.gz`, `[148, 1..=3]`)**: Adds a top-level **Tailscale** menu with **Connector** settings/status/action buttons (`Connect`, `Disconnect`, `Logout`), **Funnel / Serve** CRUD table, and auto-refreshing **Peers** tab, plus `boot-init` auto-reconnect (`apply_boot_tailscale_from_tables()`).
+- See **[docs/TAILSCALE.md](docs/TAILSCALE.md)** for full WinBox 4 GUI, CLI, REST, Funnel/Serve, and Headscale usage.
 
 ---
 
@@ -312,18 +319,18 @@ OpenROS-Karatan/
 │   ├── openros-daemons/          # Async Rust daemons (SNMP, DHCPv4, DNS, EoIP, RSTP/MSTP, MNDP, RoMON, Torch, scheduler)
 │   ├── openros-auth/             # RBAC /user management, password hashing & certificates
 │   ├── openros-routing/          # Hybrid routing orchestration (BIRD 3 BGP/Filters/RPKI + FRR MPLS/LDP/OSPF)
-│   ├── openros-vpn/              # WireGuard, strongSwan IPsec & PPP/VPN servers
+│   ├── openros-vpn/              # WireGuard, strongSwan IPsec, PPP/VPN servers & Tailscale Connector (Exit Node + Funnel)
 │   ├── openros-qos/              # Linux tc traffic shaping (HTB, CAKE, FQ-CoDel, SFQ, PCQ)
 │   ├── openros-ebpf/             # eBPF/XDP FastTrack & live flow telemetry
 │   ├── openros-script/           # RouterOS scripting lexer/parser/VM & /import engine
 │   ├── openros-backup/           # AEAD encrypted binary backup save/verify/load
-│   ├── openros-engine/           # Command engine (/system i2c, /system routerboard, /interface lte, package updater, Safe Mode)
+│   ├── openros-engine/           # Command engine (/system i2c, /system routerboard, /interface lte, /interface tailscale, Safe Mode)
 │   ├── openros-proto-rosapi/     # RouterOS binary sentence API async TCP/TLS server (8728/8729, optional `tls` feature)
 │   ├── openros-proto-rest/       # HTTPS REST API & WebFig server (optional `tls` feature)
-│   ├── openros-proto-winbox/     # WinBox 4 protocol server (EC-SRP5 + M2 TLV, port 8291)
+│   ├── openros-proto-winbox/     # WinBox 4 protocol server (EC-SRP5 + M2 TLV, port 8291, incl. native `tailscale.jg.gz` GUI)
 │   └── openros-cli/              # Interactive RouterOS-style console (Tab, F1/?, Ctrl+X Safe Mode)
 ├── bin/
-│   └── openrosd/                 # Single multi-call binary (boot-init + M.2 I2C power replay, cli, exec, rosapi, rest, winbox)
+│   └── openrosd/                 # Single multi-call binary (boot-init + M.2 I2C & Tailscale replay, cli, exec, rosapi, rest, winbox)
 ├── native/
 │   ├── openros-romon-tx.c        # Static L2 RoMON raw-frame transmitter (one-shot + persistent --stream)
 │   ├── openros-romon-rx.c        # Static L2 RoMON raw-frame receiver (EtherType 0x88BF)
@@ -335,6 +342,7 @@ OpenROS-Karatan/
 │   ├── FTLC.md                   # FTLC native helper architecture, CI & verified benchmark tables
 │   ├── LENOVO_M90N_IOT.md        # Lenovo ThinkCentre M90n-1 Nano IoT hardware matrix, BIOS, WWAN & NVMe install guide
 │   ├── MIKROTIK_RBMAP2ND.md      # MikroTik RouterBOARD mAP 2nD (MIPSBE 16 MB SPI / 64 MB RAM) cross-build & flash guide
+│   ├── TAILSCALE.md              # Tailscale Connector (Exit Node, Funnel, Subnet Router, Headscale) & WinBox 4 GUI guide
 │   ├── USER_GUIDE.md             # Panduan pengguna lengkap (Bahasa Indonesia)
 │   └── PLAN.md                   # Upstream development plan (Fase 0 – Fase 6)
 └── image/

@@ -2,6 +2,9 @@
 //! - **WireGuard**: Curve25519 keypair generation, peer management, and disjoint `allowed-address` validation
 //! - **IPsec (`strongSwan`/`swanctl`)**: Strong-crypto validation (rejecting MD5/SHA-1/DES/weak DH) & `swanctl.conf` renderer
 //! - **Tunnels**: PPPoE, L2TP, OpenVPN, GRE, IPIP, and VXLAN typed configs & validators
+//! - **Tailscale Connector**: Exit Node, public Funnel / tailnet Serve, Subnet Router, and Headscale controller
+
+pub mod tailscale;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;

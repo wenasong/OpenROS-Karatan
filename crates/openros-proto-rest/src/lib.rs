@@ -2567,6 +2567,9 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                             | "apply"
                             | "undo"
                             | "redo"
+                            | "up"
+                            | "down"
+                            | "logout"
                     )
             });
             if is_mutating_segment {
@@ -4972,6 +4975,9 @@ mod tests {
             "/rest/system/sup-output",
             "/rest/undo",
             "/rest/redo",
+            "/rest/interface/tailscale/up",
+            "/rest/interface/tailscale/down",
+            "/rest/interface/tailscale/logout",
         ] {
             let req = HttpRequest {
                 method: "GET".into(),

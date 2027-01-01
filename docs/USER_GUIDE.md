@@ -509,4 +509,21 @@ OpenROS-Karatan juga mendukung cross-build untuk **MikroTik RouterBOARD mAP 2nD 
 
 ---
 
+## 15. Tailscale Connector (Exit Node, Funnel, Subnet Router & WinBox 4 GUI)
+
+OpenROS-Karatan menyediakan controller **Tailscale Connector** 100% safe Rust (`openros-vpn::tailscale`) beserta **GUI WinBox 4 native** (`gui/tailscale.jg.gz`, menu **Tailscale** di namespace `[148, 1..=3]`):
+
+- **4 Mode Operasi**: `connector` (mesh + Subnet Router), `exit-node` (Exit Node + IP forwarding), `funnel` (ekspos layanan publik port `443`/`8443`/`10000` atau tailnet-only Serve), dan `exit-node+funnel`, termasuk dukungan **Headscale** (`login-server=https://...`).
+- **Keamanan**: `auth-key` dikirim lewat environment variable `TS_AUTHKEY` (tidak pernah tampil di `argv`, `print`, `/export`, REST `GET`, WinBox `GET`, maupun `/log`), direktori state `/rw/etc/openros/tailscale` (`0700`), dan auto-start saat `boot-init` jika `enabled=yes`.
+- **Contoh CLI**:
+```text
+/interface tailscale set enabled=yes mode=exit-node+funnel hostname=openros-edge advertise-routes=192.168.88.0/24 auth-key=tskey-auth-...
+/interface tailscale funnel add name=web-pub funnel=yes protocol=https port=443 path=/ target=http://127.0.0.1:8080
+/interface tailscale up
+/interface tailscale monitor
+```
+- Lihat panduan lengkap WinBox 4 GUI, Exit Node, Funnel/Serve, dan Headscale di **[docs/TAILSCALE.md](TAILSCALE.md)**.
+
+---
+
 *OpenROS-Rust adalah proyek independen dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.*

@@ -652,6 +652,35 @@ pub const MENUS: &[MenuSpec] = &[
         description: "4G/5G LTE APN profiles",
     },
     MenuSpec {
+        path: "interface/tailscale",
+        singleton: true,
+        columns: &[
+            "enabled",
+            "mode",
+            "hostname",
+            "login-server",
+            "advertise-exit-node",
+            "use-exit-node",
+            "advertise-routes",
+            "state",
+            "ipv4",
+            "dns-name",
+        ],
+        verbs: &[
+            "print", "set", "monitor", "up", "down", "logout", "enable", "disable",
+        ],
+        description: "Tailscale Connector (Exit Node, public Funnel / tailnet Serve, Subnet Router, Headscale)",
+    },
+    MenuSpec {
+        path: "interface/tailscale/funnel",
+        singleton: false,
+        columns: &[
+            "name", "funnel", "protocol", "port", "path", "target", "disabled", "comment",
+        ],
+        verbs: &["print", "add", "set", "remove", "enable", "disable"],
+        description: "Tailscale Funnel (public internet) and Serve (tailnet-only) ingress rules",
+    },
+    MenuSpec {
         path: "interface/bridge",
         singleton: false,
         columns: &[
@@ -2026,6 +2055,11 @@ mod tests {
         assert!(lte_menu.verbs.contains(&"fcc-unlock"));
         assert!(lte_menu.verbs.contains(&"m2-power-on"));
         assert!(find_menu("interface/lte/apn").is_some());
+        let ts_menu = find_menu("interface/tailscale").unwrap();
+        assert!(ts_menu.verbs.contains(&"up"));
+        assert!(ts_menu.verbs.contains(&"down"));
+        assert!(ts_menu.verbs.contains(&"logout"));
+        assert!(find_menu("interface/tailscale/funnel").is_some());
         assert!(find_menu("ip/nonexistent").is_none());
     }
 }

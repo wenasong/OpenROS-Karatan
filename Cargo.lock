@@ -759,6 +759,7 @@ dependencies = [
  "base64",
  "num-bigint",
  "serde",
+ "serde_json",
  "sha2",
 ]
 

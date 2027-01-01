@@ -15,6 +15,7 @@ pub mod hotspot;
 pub mod packages;
 pub mod proxy_lb;
 pub mod user_manager;
+pub use openros_vpn::tailscale;
 
 use openros_model::{MENUS, MenuSpec, Value, resolve_prefix};
 use openros_store::{ChangeHistory, ConfigStore};
@@ -5662,6 +5663,557 @@ impl<B: SystemBackend> Engine<B> {
                 Ok(CommandOutput::empty())
             }
 
+            // ---- Tailscale Connector (Exit Node, Funnel, Subnet Router & Headscale) ----
+            ("interface/tailscale", "print") => {
+                let row = self
+                    .backend
+                    .list_generic("interface/tailscale")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                let cfg = tailscale_config_from_row(&row);
+                let mut out_row = tailscale_config_to_row(&cfg);
+                out_row.insert(".id".into(), "*TS0".into());
+                let has_auth_key = !cfg.auth_key.is_empty();
+                // [security] Never expose auth-key in CLI/REST/ROSAPI print output
+                out_row.remove("auth-key");
+                out_row.insert(
+                    "auth-key-set".into(),
+                    if has_auth_key { "yes" } else { "no" }.into(),
+                );
+                let lines = vec![
+                    format!(
+                        "             enabled: {}",
+                        if cfg.enabled { "yes" } else { "no" }
+                    ),
+                    format!("                mode: {}", cfg.mode.as_str()),
+                    format!("            hostname: {}", cfg.hostname),
+                    format!("        login-server: {}", cfg.login_server),
+                    format!(
+                        "        auth-key-set: {}",
+                        if has_auth_key { "yes" } else { "no" }
+                    ),
+                    format!(
+                        " advertise-exit-node: {}",
+                        if cfg.advertise_exit_node { "yes" } else { "no" }
+                    ),
+                    format!("       use-exit-node: {}", cfg.use_exit_node),
+                    format!(
+                        " exit-node-allow-lan: {}",
+                        if cfg.exit_node_allow_lan { "yes" } else { "no" }
+                    ),
+                    format!("    advertise-routes: {}", cfg.advertise_routes),
+                    format!(
+                        "       accept-routes: {}",
+                        if cfg.accept_routes { "yes" } else { "no" }
+                    ),
+                    format!(
+                        "          accept-dns: {}",
+                        if cfg.accept_dns { "yes" } else { "no" }
+                    ),
+                    format!(
+                        "  snat-subnet-routes: {}",
+                        if cfg.snat_subnet_routes { "yes" } else { "no" }
+                    ),
+                    format!(
+                        "                 ssh: {}",
+                        if cfg.ssh { "yes" } else { "no" }
+                    ),
+                    format!(
+                        "          shields-up: {}",
+                        if cfg.shields_up { "yes" } else { "no" }
+                    ),
+                ];
+                Ok(CommandOutput {
+                    text: format!("{}\n", lines.join("\n")),
+                    rows: vec![out_row],
+                })
+            }
+            ("interface/tailscale", "monitor") => {
+                let row = self
+                    .backend
+                    .list_generic("interface/tailscale")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                let cfg = tailscale_config_from_row(&row);
+                let rules: Vec<openros_vpn::tailscale::TailscaleFunnelRule> = self
+                    .backend
+                    .list_generic("interface/tailscale/funnel")
+                    .iter()
+                    .map(tailscale_funnel_rule_from_row)
+                    .collect();
+                let st = if self.backend.backend_name() == "mock" {
+                    let active_funnel = openros_vpn::tailscale::effective_funnel_enabled(&cfg)
+                        || rules.iter().any(|r| !r.disabled && r.funnel);
+                    openros_vpn::tailscale::TailscaleStatus {
+                        backend_state: if cfg.enabled {
+                            "Running".into()
+                        } else {
+                            "Stopped".into()
+                        },
+                        running: cfg.enabled,
+                        tailscale_ipv4: cfg.enabled.then(|| "100.64.0.10".into()),
+                        tailscale_ipv6: cfg.enabled.then(|| "fd7a:115c:a1e0::10".into()),
+                        dns_name: cfg.enabled.then(|| {
+                            let h = if cfg.hostname.is_empty() {
+                                "openros"
+                            } else {
+                                cfg.hostname.as_str()
+                            };
+                            format!("{h}.tailnet.ts.net")
+                        }),
+                        derp_region: cfg.enabled.then(|| "sin".into()),
+                        auth_url: None,
+                        exit_node_active: cfg.enabled
+                            && openros_vpn::tailscale::effective_advertise_exit_node(&cfg),
+                        funnel_active: cfg.enabled && active_funnel,
+                        peers: Vec::new(),
+                        version: Some("mock".into()),
+                        detail: "mock backend".into(),
+                    }
+                } else {
+                    openros_vpn::tailscale::query_tailscale_status(&cfg)
+                };
+                let mut r = BTreeMap::new();
+                r.insert("state".into(), st.backend_state.clone());
+                r.insert(
+                    "running".into(),
+                    if st.running { "yes" } else { "no" }.into(),
+                );
+                r.insert(
+                    "tailscale-ipv4".into(),
+                    st.tailscale_ipv4.clone().unwrap_or_default(),
+                );
+                r.insert(
+                    "tailscale-ipv6".into(),
+                    st.tailscale_ipv6.clone().unwrap_or_default(),
+                );
+                r.insert("dns-name".into(), st.dns_name.clone().unwrap_or_default());
+                r.insert(
+                    "derp-region".into(),
+                    st.derp_region.clone().unwrap_or_default(),
+                );
+                r.insert("auth-url".into(), st.auth_url.clone().unwrap_or_default());
+                r.insert(
+                    "exit-node-active".into(),
+                    if st.exit_node_active { "yes" } else { "no" }.into(),
+                );
+                r.insert(
+                    "funnel-active".into(),
+                    if st.funnel_active { "yes" } else { "no" }.into(),
+                );
+                r.insert("peers".into(), st.peers.len().to_string());
+                let lines = vec![
+                    format!("             state: {}", st.backend_state),
+                    format!(
+                        "           running: {}",
+                        if st.running { "yes" } else { "no" }
+                    ),
+                    format!(
+                        "    tailscale-ipv4: {}",
+                        st.tailscale_ipv4.as_deref().unwrap_or("-")
+                    ),
+                    format!(
+                        "    tailscale-ipv6: {}",
+                        st.tailscale_ipv6.as_deref().unwrap_or("-")
+                    ),
+                    format!(
+                        "          dns-name: {}",
+                        st.dns_name.as_deref().unwrap_or("-")
+                    ),
+                    format!(
+                        "       derp-region: {}",
+                        st.derp_region.as_deref().unwrap_or("-")
+                    ),
+                    format!(
+                        "  exit-node-active: {}",
+                        if st.exit_node_active { "yes" } else { "no" }
+                    ),
+                    format!(
+                        "     funnel-active: {}",
+                        if st.funnel_active { "yes" } else { "no" }
+                    ),
+                    format!("             peers: {}", st.peers.len()),
+                ];
+                Ok(CommandOutput {
+                    text: format!("{}\n", lines.join("\n")),
+                    rows: vec![r],
+                })
+            }
+            ("interface/tailscale", "set") => {
+                let existing = self
+                    .backend
+                    .list_generic("interface/tailscale")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                let mut cfg = tailscale_config_from_row(&existing);
+                if let Some(en) = parse_bool_flag_opt(kv.get("enabled"))? {
+                    cfg.enabled = en;
+                }
+                if let Some(m) = kv.get("mode") {
+                    cfg.mode = openros_vpn::tailscale::TailscaleMode::parse(m)?;
+                }
+                if let Some(h) = kv.get("hostname") {
+                    cfg.hostname = h.clone();
+                }
+                if let Some(ls) = kv.get("login-server") {
+                    cfg.login_server = ls.clone();
+                }
+                if let Some(ak) = kv.get("auth-key") {
+                    cfg.auth_key = ak.clone();
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("advertise-exit-node"))? {
+                    cfg.advertise_exit_node = v;
+                }
+                if let Some(ue) = kv.get("use-exit-node") {
+                    cfg.use_exit_node = ue.clone();
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("exit-node-allow-lan"))? {
+                    cfg.exit_node_allow_lan = v;
+                }
+                if let Some(ar) = kv.get("advertise-routes") {
+                    cfg.advertise_routes = ar.clone();
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("accept-routes"))? {
+                    cfg.accept_routes = v;
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("accept-dns"))? {
+                    cfg.accept_dns = v;
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("snat-subnet-routes"))? {
+                    cfg.snat_subnet_routes = v;
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("ssh"))? {
+                    cfg.ssh = v;
+                }
+                if let Some(v) = parse_bool_flag_opt(kv.get("shields-up"))? {
+                    cfg.shields_up = v;
+                }
+                openros_vpn::tailscale::validate_tailscale_config(&cfg)?;
+                let saved_row = tailscale_config_to_row(&cfg);
+                if let Some(id) = existing.get(".id") {
+                    self.backend
+                        .set_generic("interface/tailscale", id, saved_row)?;
+                } else {
+                    let _ = self.backend.add_generic("interface/tailscale", saved_row)?;
+                }
+                if self.backend.backend_name() != "mock" {
+                    let rules: Vec<_> = self
+                        .backend
+                        .list_generic("interface/tailscale/funnel")
+                        .iter()
+                        .map(tailscale_funnel_rule_from_row)
+                        .collect();
+                    if cfg.enabled {
+                        let _ = openros_vpn::tailscale::apply_tailscale_up(&cfg, &rules)?;
+                    } else {
+                        let _ = openros_vpn::tailscale::apply_tailscale_down(&cfg);
+                    }
+                }
+                Ok(CommandOutput::message(format!(
+                    "Tailscale connector updated (enabled={}, mode={})\n",
+                    if cfg.enabled { "yes" } else { "no" },
+                    cfg.mode.as_str()
+                )))
+            }
+            ("interface/tailscale", "up" | "enable") => {
+                let existing = self
+                    .backend
+                    .list_generic("interface/tailscale")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                let mut cfg = tailscale_config_from_row(&existing);
+                cfg.enabled = true;
+                openros_vpn::tailscale::validate_tailscale_config(&cfg)?;
+                let saved_row = tailscale_config_to_row(&cfg);
+                if let Some(id) = existing.get(".id") {
+                    self.backend
+                        .set_generic("interface/tailscale", id, saved_row)?;
+                } else {
+                    let _ = self.backend.add_generic("interface/tailscale", saved_row)?;
+                }
+                if self.backend.backend_name() == "mock" {
+                    return Ok(CommandOutput::message(format!(
+                        "Tailscale connector up (mock, mode={})\n",
+                        cfg.mode.as_str()
+                    )));
+                }
+                let rules: Vec<_> = self
+                    .backend
+                    .list_generic("interface/tailscale/funnel")
+                    .iter()
+                    .map(tailscale_funnel_rule_from_row)
+                    .collect();
+                let st = openros_vpn::tailscale::apply_tailscale_up(&cfg, &rules)?;
+                Ok(CommandOutput::message(format!(
+                    "Tailscale connector up (state={}, ip={})\n",
+                    st.backend_state,
+                    st.tailscale_ipv4.as_deref().unwrap_or("-")
+                )))
+            }
+            ("interface/tailscale", "down" | "disable") => {
+                let existing = self
+                    .backend
+                    .list_generic("interface/tailscale")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                let mut cfg = tailscale_config_from_row(&existing);
+                cfg.enabled = false;
+                let saved_row = tailscale_config_to_row(&cfg);
+                if let Some(id) = existing.get(".id") {
+                    self.backend
+                        .set_generic("interface/tailscale", id, saved_row)?;
+                } else {
+                    let _ = self.backend.add_generic("interface/tailscale", saved_row)?;
+                }
+                if self.backend.backend_name() == "mock" {
+                    return Ok(CommandOutput::message(
+                        "Tailscale connector disconnected (mock)\n",
+                    ));
+                }
+                let msg = openros_vpn::tailscale::apply_tailscale_down(&cfg)?;
+                Ok(CommandOutput::message(format!("{msg}\n")))
+            }
+            ("interface/tailscale", "logout") => {
+                let existing = self
+                    .backend
+                    .list_generic("interface/tailscale")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                let mut cfg = tailscale_config_from_row(&existing);
+                cfg.enabled = false;
+                cfg.auth_key.clear();
+                let saved_row = tailscale_config_to_row(&cfg);
+                if let Some(id) = existing.get(".id") {
+                    self.backend
+                        .set_generic("interface/tailscale", id, saved_row)?;
+                } else {
+                    let _ = self.backend.add_generic("interface/tailscale", saved_row)?;
+                }
+                if self.backend.backend_name() == "mock" {
+                    return Ok(CommandOutput::message(
+                        "Tailscale connector logged out (mock)\n",
+                    ));
+                }
+                let msg = openros_vpn::tailscale::apply_tailscale_logout(&cfg)?;
+                Ok(CommandOutput::message(format!("{msg}\n")))
+            }
+            ("interface/tailscale/funnel", "print") => {
+                let rows = self.backend.list_generic("interface/tailscale/funnel");
+                let mut lines = vec![
+                    "Flags: X - disabled".to_string(),
+                    " #    NAME             FUNNEL  PROTO               PORT   PATH          TARGET".to_string(),
+                ];
+                for (i, r) in rows.iter().enumerate() {
+                    let rule = tailscale_funnel_rule_from_row(r);
+                    let flag = if rule.disabled { "X" } else { " " };
+                    lines.push(format!(
+                        " {:<2} {flag} {:<16} {:<7} {:<19} {:<6} {:<13} {}",
+                        i,
+                        rule.name,
+                        if rule.funnel { "yes" } else { "no" },
+                        rule.protocol.as_str(),
+                        rule.port,
+                        rule.path,
+                        rule.target
+                    ));
+                }
+                Ok(CommandOutput {
+                    text: format!("{}\n", lines.join("\n")),
+                    rows,
+                })
+            }
+            ("interface/tailscale/funnel", "add") => {
+                let existing = self.backend.list_generic("interface/tailscale/funnel");
+                let name = kv
+                    .get("name")
+                    .cloned()
+                    .unwrap_or_else(|| format!("ts-funnel{}", existing.len() + 1));
+                if existing
+                    .iter()
+                    .any(|r| r.get("name").map(String::as_str) == Some(name.as_str()))
+                {
+                    return Err(format!("Tailscale Funnel rule '{name}' already exists"));
+                }
+                let funnel = parse_bool_flag_opt(kv.get("funnel"))?.unwrap_or(true);
+                let protocol = match kv.get("protocol") {
+                    Some(p) => openros_vpn::tailscale::FunnelProtocol::parse(p)?,
+                    None => openros_vpn::tailscale::FunnelProtocol::Https,
+                };
+                let port: u16 = match kv.get("port") {
+                    Some(raw) => raw
+                        .trim()
+                        .parse::<u16>()
+                        .map_err(|_| format!("invalid port '{raw}'"))?,
+                    None => 443,
+                };
+                let rule = openros_vpn::tailscale::TailscaleFunnelRule {
+                    name,
+                    disabled: parse_bool_flag_opt(kv.get("disabled"))?.unwrap_or(false),
+                    funnel,
+                    protocol,
+                    port,
+                    path: kv.get("path").cloned().unwrap_or_else(|| "/".into()),
+                    target: kv
+                        .get("target")
+                        .cloned()
+                        .ok_or("missing parameter 'target'")?,
+                    comment: kv.get("comment").cloned().unwrap_or_default(),
+                };
+                openros_vpn::tailscale::validate_funnel_rule(&rule)?;
+                let id = self.backend.add_generic(
+                    "interface/tailscale/funnel",
+                    tailscale_funnel_rule_to_row(&rule),
+                )?;
+                if self.backend.backend_name() != "mock" {
+                    let cfg_row = self
+                        .backend
+                        .list_generic("interface/tailscale")
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    let cfg = tailscale_config_from_row(&cfg_row);
+                    if cfg.enabled {
+                        let rules: Vec<_> = self
+                            .backend
+                            .list_generic("interface/tailscale/funnel")
+                            .iter()
+                            .map(tailscale_funnel_rule_from_row)
+                            .collect();
+                        let _ = openros_vpn::tailscale::apply_funnel_rules(&cfg, &rules);
+                    }
+                }
+                let mut ret = BTreeMap::new();
+                ret.insert("ret".into(), id);
+                Ok(CommandOutput {
+                    text: String::new(),
+                    rows: vec![ret],
+                })
+            }
+            ("interface/tailscale/funnel", "set" | "enable" | "disable") => {
+                let sel = kv
+                    .get("numbers")
+                    .or_else(|| positional.first())
+                    .ok_or("usage: /interface tailscale funnel set <name|id|index> ...")?;
+                let rows = self.backend.list_generic("interface/tailscale/funnel");
+                let target_row = rows
+                    .iter()
+                    .enumerate()
+                    .find(|(i, r)| {
+                        r.get(".id").map(String::as_str) == Some(sel.as_str())
+                            || r.get("name").map(String::as_str) == Some(sel.as_str())
+                            || i.to_string() == *sel
+                    })
+                    .map(|(_, r)| r.clone())
+                    .ok_or_else(|| format!("Tailscale Funnel rule '{sel}' not found"))?;
+                let raw_id = target_row
+                    .get(".id")
+                    .cloned()
+                    .ok_or("Tailscale Funnel rule missing .id")?;
+                let mut rule = tailscale_funnel_rule_from_row(&target_row);
+                if verb == "enable" {
+                    rule.disabled = false;
+                } else if verb == "disable" {
+                    rule.disabled = true;
+                } else {
+                    if let Some(n) = kv.get("name") {
+                        rule.name = n.clone();
+                    }
+                    if let Some(f) = parse_bool_flag_opt(kv.get("funnel"))? {
+                        rule.funnel = f;
+                    }
+                    if let Some(p) = kv.get("protocol") {
+                        rule.protocol = openros_vpn::tailscale::FunnelProtocol::parse(p)?;
+                    }
+                    if let Some(raw) = kv.get("port") {
+                        rule.port = raw
+                            .trim()
+                            .parse::<u16>()
+                            .map_err(|_| format!("invalid port '{raw}'"))?;
+                    }
+                    if let Some(path) = kv.get("path") {
+                        rule.path = path.clone();
+                    }
+                    if let Some(target) = kv.get("target") {
+                        rule.target = target.clone();
+                    }
+                    if let Some(dis) = parse_bool_flag_opt(kv.get("disabled"))? {
+                        rule.disabled = dis;
+                    }
+                    if let Some(c) = kv.get("comment") {
+                        rule.comment = c.clone();
+                    }
+                }
+                openros_vpn::tailscale::validate_funnel_rule(&rule)?;
+                self.backend.set_generic(
+                    "interface/tailscale/funnel",
+                    &raw_id,
+                    tailscale_funnel_rule_to_row(&rule),
+                )?;
+                if self.backend.backend_name() != "mock" {
+                    let cfg_row = self
+                        .backend
+                        .list_generic("interface/tailscale")
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    let cfg = tailscale_config_from_row(&cfg_row);
+                    if cfg.enabled {
+                        let rules: Vec<_> = self
+                            .backend
+                            .list_generic("interface/tailscale/funnel")
+                            .iter()
+                            .map(tailscale_funnel_rule_from_row)
+                            .collect();
+                        let _ = openros_vpn::tailscale::apply_funnel_rules(&cfg, &rules);
+                    }
+                }
+                Ok(CommandOutput::empty())
+            }
+            ("interface/tailscale/funnel", "remove") => {
+                let sel = kv
+                    .get("numbers")
+                    .or_else(|| positional.first())
+                    .ok_or("usage: /interface tailscale funnel remove <name|id|index>")?;
+                let rows = self.backend.list_generic("interface/tailscale/funnel");
+                let raw_id = rows
+                    .iter()
+                    .enumerate()
+                    .find(|(i, r)| {
+                        r.get(".id").map(String::as_str) == Some(sel.as_str())
+                            || r.get("name").map(String::as_str) == Some(sel.as_str())
+                            || i.to_string() == *sel
+                    })
+                    .and_then(|(_, r)| r.get(".id").cloned())
+                    .ok_or_else(|| format!("Tailscale Funnel rule '{sel}' not found"))?;
+                self.backend
+                    .remove_generic("interface/tailscale/funnel", &raw_id)?;
+                if self.backend.backend_name() != "mock" {
+                    let cfg_row = self
+                        .backend
+                        .list_generic("interface/tailscale")
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    let cfg = tailscale_config_from_row(&cfg_row);
+                    if cfg.enabled {
+                        let rules: Vec<_> = self
+                            .backend
+                            .list_generic("interface/tailscale/funnel")
+                            .iter()
+                            .map(tailscale_funnel_rule_from_row)
+                            .collect();
+                        let _ = openros_vpn::tailscale::apply_funnel_rules(&cfg, &rules);
+                    }
+                }
+                Ok(CommandOutput::empty())
+            }
+
             // ---- interface, ethernet, bridge, vlan & interface lists ----
             ("interface" | "interface/ethernet", "print") => {
                 let all_ifaces = self.backend.list_interfaces();
@@ -10929,6 +11481,7 @@ impl<B: SystemBackend> Engine<B> {
             ("system/clock", "/system clock"),
             ("system/note", "/system note"),
             ("snmp", "/snmp"),
+            ("interface/tailscale", "/interface tailscale"),
         ] {
             if let Some(row) = self.backend.list_generic(tbl).into_iter().next() {
                 let parts: Vec<String> = row
@@ -10953,6 +11506,7 @@ impl<B: SystemBackend> Engine<B> {
             ("interface/wireguard", "/interface wireguard"),
             ("interface/wireguard/peers", "/interface wireguard peers"),
             ("interface/lte/apn", "/interface lte apn"),
+            ("interface/tailscale/funnel", "/interface tailscale funnel"),
             ("queue/simple", "/queue simple"),
             ("queue/tree", "/queue tree"),
             ("ipv6/firewall/address-list", "/ipv6 firewall address-list"),
@@ -11862,6 +12416,176 @@ pub fn apply_boot_m2_power_from_tables(
             "invalid persisted system/i2c/m2-power config: {e}"
         ))),
     }
+}
+
+fn ts_parse_bool(row: &BTreeMap<String, String>, key: &str, default: bool) -> bool {
+    match row.get(key).map(String::as_str) {
+        Some("yes" | "true" | "1" | "on") => true,
+        Some("no" | "false" | "0" | "off") => false,
+        _ => default,
+    }
+}
+
+fn tailscale_config_from_row(
+    row: &BTreeMap<String, String>,
+) -> openros_vpn::tailscale::TailscaleConfig {
+    let mut cfg = openros_vpn::tailscale::TailscaleConfig::default();
+    if row.is_empty() {
+        return cfg;
+    }
+    cfg.enabled = ts_parse_bool(row, "enabled", false);
+    if let Some(m) = row
+        .get("mode")
+        .and_then(|s| openros_vpn::tailscale::TailscaleMode::parse(s).ok())
+    {
+        cfg.mode = m;
+    }
+    if let Some(h) = row.get("hostname") {
+        cfg.hostname = h.clone();
+    }
+    if let Some(ls) = row.get("login-server") {
+        cfg.login_server = ls.clone();
+    }
+    if let Some(ak) = row.get("auth-key") {
+        cfg.auth_key = ak.clone();
+    }
+    cfg.advertise_exit_node = ts_parse_bool(row, "advertise-exit-node", false);
+    if let Some(ue) = row.get("use-exit-node") {
+        cfg.use_exit_node = ue.clone();
+    }
+    cfg.exit_node_allow_lan = ts_parse_bool(row, "exit-node-allow-lan", false);
+    if let Some(ar) = row.get("advertise-routes") {
+        cfg.advertise_routes = ar.clone();
+    }
+    cfg.accept_routes = ts_parse_bool(row, "accept-routes", false);
+    cfg.accept_dns = ts_parse_bool(row, "accept-dns", true);
+    cfg.snat_subnet_routes = ts_parse_bool(row, "snat-subnet-routes", true);
+    cfg.ssh = ts_parse_bool(row, "ssh", false);
+    cfg.shields_up = ts_parse_bool(row, "shields-up", false);
+    if let Some(sd) = row.get("state-dir").filter(|s| !s.trim().is_empty()) {
+        cfg.state_dir = sd.clone();
+    }
+    if let Some(sp) = row.get("socket-path").filter(|s| !s.trim().is_empty()) {
+        cfg.socket_path = sp.clone();
+    }
+    cfg
+}
+
+fn tailscale_config_to_row(
+    cfg: &openros_vpn::tailscale::TailscaleConfig,
+) -> BTreeMap<String, String> {
+    let mut r = BTreeMap::new();
+    r.insert(
+        "enabled".into(),
+        if cfg.enabled { "yes" } else { "no" }.into(),
+    );
+    r.insert("mode".into(), cfg.mode.as_str().into());
+    r.insert("hostname".into(), cfg.hostname.clone());
+    r.insert("login-server".into(), cfg.login_server.clone());
+    r.insert("auth-key".into(), cfg.auth_key.clone());
+    r.insert(
+        "advertise-exit-node".into(),
+        if cfg.advertise_exit_node { "yes" } else { "no" }.into(),
+    );
+    r.insert("use-exit-node".into(), cfg.use_exit_node.clone());
+    r.insert(
+        "exit-node-allow-lan".into(),
+        if cfg.exit_node_allow_lan { "yes" } else { "no" }.into(),
+    );
+    r.insert("advertise-routes".into(), cfg.advertise_routes.clone());
+    r.insert(
+        "accept-routes".into(),
+        if cfg.accept_routes { "yes" } else { "no" }.into(),
+    );
+    r.insert(
+        "accept-dns".into(),
+        if cfg.accept_dns { "yes" } else { "no" }.into(),
+    );
+    r.insert(
+        "snat-subnet-routes".into(),
+        if cfg.snat_subnet_routes { "yes" } else { "no" }.into(),
+    );
+    r.insert("ssh".into(), if cfg.ssh { "yes" } else { "no" }.into());
+    r.insert(
+        "shields-up".into(),
+        if cfg.shields_up { "yes" } else { "no" }.into(),
+    );
+    r.insert("state-dir".into(), cfg.state_dir.clone());
+    r.insert("socket-path".into(), cfg.socket_path.clone());
+    r
+}
+
+fn tailscale_funnel_rule_from_row(
+    row: &BTreeMap<String, String>,
+) -> openros_vpn::tailscale::TailscaleFunnelRule {
+    let mut rule = openros_vpn::tailscale::TailscaleFunnelRule::default();
+    if let Some(n) = row.get("name") {
+        rule.name = n.clone();
+    }
+    rule.disabled = ts_parse_bool(row, "disabled", false);
+    rule.funnel = ts_parse_bool(row, "funnel", true);
+    if let Some(p) = row
+        .get("protocol")
+        .and_then(|s| openros_vpn::tailscale::FunnelProtocol::parse(s).ok())
+    {
+        rule.protocol = p;
+    }
+    if let Some(port) = row.get("port").and_then(|s| s.parse::<u16>().ok()) {
+        rule.port = port;
+    }
+    if let Some(path) = row.get("path") {
+        rule.path = path.clone();
+    }
+    if let Some(target) = row.get("target") {
+        rule.target = target.clone();
+    }
+    if let Some(comment) = row.get("comment") {
+        rule.comment = comment.clone();
+    }
+    rule
+}
+
+fn tailscale_funnel_rule_to_row(
+    rule: &openros_vpn::tailscale::TailscaleFunnelRule,
+) -> BTreeMap<String, String> {
+    let mut r = BTreeMap::new();
+    r.insert("name".into(), rule.name.clone());
+    r.insert(
+        "disabled".into(),
+        if rule.disabled { "yes" } else { "no" }.into(),
+    );
+    r.insert(
+        "funnel".into(),
+        if rule.funnel { "yes" } else { "no" }.into(),
+    );
+    r.insert("protocol".into(), rule.protocol.as_str().into());
+    r.insert("port".into(), rule.port.to_string());
+    r.insert("path".into(), rule.path.clone());
+    r.insert("target".into(), rule.target.clone());
+    r.insert("comment".into(), rule.comment.clone());
+    r
+}
+
+/// Apply persisted Tailscale Connector & Funnel/Serve configuration during `openrosd boot-init`
+/// when `interface/tailscale` has `enabled=yes`.
+pub fn apply_boot_tailscale_from_tables(
+    tables: &BTreeMap<String, Vec<BTreeMap<String, String>>>,
+) -> Option<Result<openros_vpn::tailscale::TailscaleStatus, String>> {
+    let row = tables.get("interface/tailscale")?.first()?;
+    let cfg = tailscale_config_from_row(row);
+    if !cfg.enabled {
+        return None;
+    }
+    if let Err(e) = openros_vpn::tailscale::validate_tailscale_config(&cfg) {
+        return Some(Err(format!(
+            "invalid persisted interface/tailscale config: {e}"
+        )));
+    }
+    let rules: Vec<_> = tables
+        .get("interface/tailscale/funnel")
+        .map(|rows| rows.iter().map(tailscale_funnel_rule_from_row).collect())
+        .unwrap_or_default();
+    Some(openros_vpn::tailscale::apply_tailscale_up(&cfg, &rules))
 }
 
 fn format_m2_power_status_row(row: &BTreeMap<String, String>) -> String {
@@ -16848,6 +17572,134 @@ mod tests {
                     "admin"
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn interface_tailscale_connector_funnel_rbac_and_secret_redaction() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute("/user add name=viewer group=read password=pw", "admin")
+            .unwrap();
+        engine
+            .execute("/user add name=ops group=write password=pw", "admin")
+            .unwrap();
+
+        // Read-only user can print & monitor, but cannot mutate connector or funnel
+        assert!(
+            engine
+                .execute("/interface tailscale print", "viewer")
+                .is_ok()
+        );
+        assert!(
+            engine
+                .execute("/interface tailscale monitor", "viewer")
+                .is_ok()
+        );
+        assert!(
+            engine
+                .execute("/interface tailscale set enabled=yes", "viewer")
+                .is_err()
+        );
+        assert!(engine.execute("/interface tailscale up", "viewer").is_err());
+        assert!(
+            engine
+                .execute(
+                    "/interface tailscale funnel add name=f1 target=http://127.0.0.1:80",
+                    "viewer"
+                )
+                .is_err()
+        );
+
+        // Write user configures Connector + Exit Node + Funnel + Headscale + auth-key
+        engine
+            .execute(
+                "/interface tailscale set enabled=yes mode=exit-node+funnel hostname=edge1 login-server=https://headscale.example.com advertise-routes=192.168.88.0/24 auth-key=tskey-auth-SECRET12345",
+                "ops",
+            )
+            .unwrap();
+
+        // auth-key MUST be redacted from print, /export (default), and /log
+        let pr = engine
+            .execute("/interface tailscale print", "viewer")
+            .unwrap();
+        assert!(!pr.text.contains("tskey-auth-SECRET12345"));
+        assert!(!pr.rows[0].contains_key("auth-key"));
+        assert_eq!(
+            pr.rows[0].get("auth-key-set").map(String::as_str),
+            Some("yes")
+        );
+        let exp = engine.execute("/export", "viewer").unwrap().text;
+        assert!(exp.contains("/interface tailscale"));
+        assert!(!exp.contains("tskey-auth-SECRET12345"));
+        let log_joined = engine.execute("/log print", "viewer").unwrap().text;
+        assert!(!log_joined.contains("tskey-auth-SECRET12345"));
+
+        // Monitor reflects active Exit Node & Funnel on mock backend
+        let mon = engine
+            .execute("/interface tailscale monitor", "viewer")
+            .unwrap();
+        assert_eq!(
+            mon.rows[0].get("exit-node-active").map(String::as_str),
+            Some("yes")
+        );
+        assert_eq!(
+            mon.rows[0].get("funnel-active").map(String::as_str),
+            Some("yes")
+        );
+
+        // Funnel rule validation: public funnel rejects port 80, accepts 443; tailnet serve accepts 8080
+        assert!(
+            engine
+                .execute(
+                    "/interface tailscale funnel add name=bad funnel=yes protocol=https port=80 target=http://127.0.0.1:80",
+                    "ops"
+                )
+                .is_err()
+        );
+        engine
+            .execute(
+                "/interface tailscale funnel add name=pub-web funnel=yes protocol=https port=443 path=/ target=http://127.0.0.1:8080",
+                "ops",
+            )
+            .unwrap();
+        engine
+            .execute(
+                "/interface tailscale funnel add name=int-ui funnel=no protocol=https port=8080 path=/ui target=http://127.0.0.1:3000",
+                "ops",
+            )
+            .unwrap();
+        let fpr = engine
+            .execute("/interface tailscale funnel print", "viewer")
+            .unwrap();
+        assert_eq!(fpr.rows.len(), 2);
+        engine
+            .execute("/interface tailscale funnel disable pub-web", "ops")
+            .unwrap();
+        engine
+            .execute("/interface tailscale funnel remove pub-web", "ops")
+            .unwrap();
+        assert_eq!(
+            engine
+                .execute("/interface tailscale funnel print", "viewer")
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+
+        // up/down/logout lifecycle clears auth-key on logout
+        engine.execute("/interface tailscale up", "ops").unwrap();
+        engine.execute("/interface tailscale down", "ops").unwrap();
+        engine
+            .execute("/interface tailscale logout", "ops")
+            .unwrap();
+        let pr2 = engine
+            .execute("/interface tailscale print", "viewer")
+            .unwrap();
+        assert_eq!(
+            pr2.rows[0].get("auth-key-set").map(String::as_str),
+            Some("no")
         );
     }
 }

@@ -210,6 +210,22 @@ fn main() -> ExitCode {
                 let _ = openros_routing::apply_routing_from_tables(&snap.generic_tables);
                 let _ = openros_engine::apply_policy_routing_from_tables(&snap.generic_tables);
                 let _ = openros_engine::apply_vpn_and_ppp_from_snapshot(&snap);
+                if let Some(res) =
+                    openros_engine::apply_boot_tailscale_from_tables(&snap.generic_tables)
+                {
+                    match res {
+                        Ok(st) => {
+                            eprintln!(
+                                "openros: Tailscale connector started (state={}, ip={})",
+                                st.backend_state,
+                                st.tailscale_ipv4.as_deref().unwrap_or("-")
+                            );
+                        }
+                        Err(ts_err) => {
+                            eprintln!("warning: boot-init Tailscale start failed: {ts_err}");
+                        }
+                    }
+                }
                 openros_engine::sync_radvd_from_snapshot(&snap);
                 if std::path::Path::new(openros_engine::user_manager::FREERADIUS_BIN).exists() {
                     let _ = openros_engine::user_manager::sync_freeradius_from_tables(
