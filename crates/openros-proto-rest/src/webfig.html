@@ -1354,7 +1354,7 @@ const VIEWS = {
       { id:'routers', label:'Routers (NAS)', endpoint:'/rest/generic/user-manager/router', cols:[
         {k:'name',l:'Name'},{k:'address',l:'Address'},{k:'shared-secret',l:'Shared Secret'},{k:'coa-port',l:'CoA Port'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'name',l:'Name',req:true,def:'router1'},{k:'address',l:'IP Address',req:true,def:'127.0.0.1'},{k:'shared-secret',l:'Shared Secret',req:true,def:'openros-radius-secret'},{k:'coa-port',l:'CoA Port',def:'3799'},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true,def:'router1'},{k:'address',l:'IP Address',req:true,def:'127.0.0.1'},{k:'shared-secret',l:'Shared Secret',req:true,placeholder:'Enter strong shared secret'},{k:'coa-port',l:'CoA Port',def:'3799'},{k:'comment',l:'Comment'}
       ]},
       { id:'groups', label:'Groups', endpoint:'/rest/generic/user-manager/group', cols:[
         {k:'name',l:'Name'},{k:'outer-auths',l:'Outer Auths'},{k:'inner-auths',l:'Inner Auths'}
@@ -3040,7 +3040,7 @@ async function renderUsermanOverview(){
             <div><label style="font-size:11px;display:block;margin-bottom:2px">Username</label><input id="um-t-user" class="f-in" placeholder="user1"></div>
             <div><label style="font-size:11px;display:block;margin-bottom:2px">Password</label><input id="um-t-pass" class="f-in" type="password" placeholder="password"></div>
             <div><label style="font-size:11px;display:block;margin-bottom:2px">RADIUS Server IP</label><input id="um-t-addr" class="f-in" value="127.0.0.1"></div>
-            <div><label style="font-size:11px;display:block;margin-bottom:2px">Shared Secret</label><input id="um-t-sec" class="f-in" value="openros-radius-secret"></div>
+            <div><label style="font-size:11px;display:block;margin-bottom:2px">Shared Secret</label><input id="um-t-sec" class="f-in" placeholder="(auto local secret)"></div>
           </div>
           <div class="form-actions">
             <button class="btn primary" onclick="runUsermanTestAuth()">Run radtest</button>

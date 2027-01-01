@@ -175,5 +175,5 @@ flowchart LR
 
 
 Reference
-- /home/dionipe/OpenROS
+- Upstream OpenROS legacy reference (`OpenROS`)
 

@@ -130,18 +130,14 @@ fn hex_decode(raw: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn derive_salt(username: &str) -> [u8; 16] {
-    let mut h = Sha256::new();
-    h.update(username.as_bytes());
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    h.update(nanos.to_le_bytes());
-    h.update(std::process::id().to_le_bytes());
-    let digest = h.finalize();
+/// Maximum PBKDF2 iterations accepted during password verification (mitigates login CPU DoS).
+pub const MAX_PBKDF2_VERIFY_ITERATIONS: u32 = 2_000_000;
+/// Maximum SHA-256/SHA-512 crypt rounds accepted during password verification.
+pub const MAX_SHA_CRYPT_VERIFY_ROUNDS: usize = 1_000_000;
+
+fn generate_random_salt() -> [u8; 16] {
     let mut salt = [0u8; 16];
-    salt.copy_from_slice(&digest[..16]);
+    winbox_srp::fill_random(&mut salt);
     salt
 }
 
@@ -512,7 +508,7 @@ fn format_sha256_crypt(password: &str, salt: &str, rounds: Option<usize>) -> Str
 /// Generate a pure-Rust Linux SHA-512 `crypt(3)` (`$6$...`) password hash suitable for `/etc/passwd`.
 /// Does not invoke external `mkpasswd` (avoiding BusyBox prompt output corruption).
 pub fn hash_linux_sha512_crypt(password: &str) -> String {
-    let raw_salt = derive_salt(password);
+    let raw_salt = generate_random_salt();
     let salt: String = raw_salt
         .iter()
         .map(|&b| CRYPT_B64_ALPHABET[(b & 0x3f) as usize] as char)
@@ -528,7 +524,7 @@ fn parse_sha_crypt_salt(rest: &str) -> Option<(Option<usize>, &str)> {
     if let Some(after_rounds) = salt_part.strip_prefix("rounds=") {
         let (r_str, salt) = after_rounds.split_once('$')?;
         let r = r_str.parse::<usize>().ok()?;
-        if salt.is_empty() {
+        if salt.is_empty() || r > MAX_SHA_CRYPT_VERIFY_ROUNDS {
             return None;
         }
         Some((Some(r), salt))
@@ -617,7 +613,7 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
     let (Some(salt), Some(expected)) = (hex_decode(parts[2]), hex_decode(parts[3])) else {
         return false;
     };
-    if expected.len() != 32 || iters == 0 {
+    if expected.len() != 32 || iters == 0 || iters > MAX_PBKDF2_VERIFY_ITERATIONS {
         return false;
     }
     let mut computed = [0u8; 32];
@@ -702,7 +698,7 @@ impl AuthStore {
             certificates: BTreeMap::new(),
             login_failures: BTreeMap::new(),
         };
-        let salt = derive_salt("admin");
+        let salt = generate_random_salt();
         store.users.insert(
             "admin".into(),
             UserAccount {
@@ -788,7 +784,7 @@ impl AuthStore {
         let password_hash = if is_stored_password_hash(password) {
             password.to_string()
         } else {
-            let salt = derive_salt(name);
+            let salt = generate_random_salt();
             hash_password_with_salt(password, &salt)
         };
         self.users.insert(
@@ -1057,5 +1053,31 @@ mod tests {
             "an existing hash must be kept verbatim"
         );
         assert!(verifier.is_none(), "no verifier can be derived from a hash");
+    }
+
+    #[test]
+    fn verifies_round_caps_and_csprng_salts() {
+        // Excessive PBKDF2 iterations rejected immediately without burning CPU
+        let bogus_pbkdf2 = format!(
+            "pbkdf2_sha256${}${}${}",
+            MAX_PBKDF2_VERIFY_ITERATIONS + 1,
+            "00".repeat(16),
+            "11".repeat(32)
+        );
+        assert!(!verify_password("secret", &bogus_pbkdf2));
+
+        // Excessive SHA-crypt rounds rejected immediately
+        let bogus_crypt = format!(
+            "$6$rounds={}$testsalt$7T7zDYN/7i9k9DrQ5ozs5WYJ4KP0TH/jHwOYU4Yl5idWOMGsBCuHn/IYroZ0YrbiEpzDQ54Z8oPe/sdM0Hs7x0",
+            MAX_SHA_CRYPT_VERIFY_ROUNDS + 1
+        );
+        assert!(!verify_password("hello", &bogus_crypt));
+
+        // Two calls with the same password must produce distinct CSPRNG salts
+        let h1 = hash_linux_sha512_crypt("same-password");
+        let h2 = hash_linux_sha512_crypt("same-password");
+        assert_ne!(h1, h2);
+        assert!(verify_password("same-password", &h1));
+        assert!(verify_password("same-password", &h2));
     }
 }

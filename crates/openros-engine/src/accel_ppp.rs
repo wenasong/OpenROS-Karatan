@@ -189,7 +189,7 @@ pub fn render_accel_ppp_conf(snap: &StateSnapshot) -> String {
             .and_then(|r| r.get("shared-secret"))
             .cloned()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "openros-radius-secret".into());
+            .unwrap_or_else(crate::user_manager::local_radius_secret);
         rad_servers.push(("127.0.0.1".into(), um_secret, 1812, 1813));
     }
     let radius_active = use_radius;

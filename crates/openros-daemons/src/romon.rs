@@ -250,7 +250,23 @@ impl Drop for PersistentTxChild {
     }
 }
 
+/// Validate a Linux interface name before passing it as a CLI argument to `openros-romon-tx`.
+pub fn validate_romon_ifname(ifname: &str) -> bool {
+    !ifname.is_empty()
+        && ifname.len() <= 15
+        && !ifname.starts_with('-')
+        && ifname != "."
+        && ifname != ".."
+        && !ifname.contains("..")
+        && ifname
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn transmit_oneshot(tx_bin: &str, ifname: &str, frame: &[u8]) -> bool {
+    if !validate_romon_ifname(ifname) {
+        return false;
+    }
     if let Ok(mut tx) = Command::new(tx_bin)
         .arg(ifname)
         .stdin(Stdio::piped())
@@ -286,6 +302,9 @@ impl RomonTxPool {
 
     /// Transmit `frame` on `ifname` using `tx_bin`, preferring persistent `--stream` mode.
     pub fn transmit(&mut self, tx_bin: &str, ifname: &str, frame: &[u8]) -> bool {
+        if !validate_romon_ifname(ifname) {
+            return false;
+        }
         if !std::path::Path::new(tx_bin).exists() {
             return false;
         }
@@ -1538,5 +1557,23 @@ mod tests {
         expected.extend_from_slice(&f1);
         expected.extend_from_slice(&f2);
         assert_eq!(captured, expected);
+    }
+
+    #[test]
+    fn romon_ifname_validation_rejects_flags_and_traversal() {
+        assert!(validate_romon_ifname("ether1"));
+        assert!(validate_romon_ifname("vlan.100"));
+        assert!(validate_romon_ifname("br-lan_0"));
+        assert!(!validate_romon_ifname(""));
+        assert!(!validate_romon_ifname("--help"));
+        assert!(!validate_romon_ifname("-i"));
+        assert!(!validate_romon_ifname(".."));
+        assert!(!validate_romon_ifname("eth..0"));
+        assert!(!validate_romon_ifname("eth/0"));
+        assert!(!validate_romon_ifname("waytoolonginterfacename"));
+
+        let mut pool = RomonTxPool::new();
+        assert!(!pool.transmit("/bin/true", "--help", &[0u8; 64]));
+        assert!(!transmit_oneshot("/bin/true", "-bad", &[0u8; 64]));
     }
 }

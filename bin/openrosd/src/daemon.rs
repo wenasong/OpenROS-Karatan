@@ -2057,9 +2057,11 @@ pub fn run_unified_daemon(
                                     );
                                 } else {
                                     let mut ctx = Vec::new();
-                                    let _ = openros_script::execute_cli_line(
-                                        &mut vm, &mut g, &mut ctx, script, owner,
-                                    );
+                                    let _ = g.with_event_script_guard(|eng| {
+                                        openros_script::execute_cli_line(
+                                            &mut vm, eng, &mut ctx, script, owner,
+                                        )
+                                    });
                                 }
                             }
                         }
@@ -2214,7 +2216,7 @@ pub fn run_unified_daemon(
                             );
                             Err("user management is not allowed in on-event scripts".into())
                         } else {
-                            vm.eval(&script_source, &mut g, &owner)
+                            g.with_event_script_guard(|eng| vm.eval(&script_source, eng, &owner))
                         };
                         let new_count = job
                             .get("run-count")
@@ -2448,15 +2450,17 @@ pub fn run_unified_daemon(
                                 } else {
                                     let mut vm = openros_script::ScriptVm::default();
                                     let mut ctx = Vec::new();
-                                    for stmt in on_event
-                                        .split([';', '\n'])
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                    {
-                                        let _ = openros_script::execute_cli_line(
-                                            &mut vm, &mut g, &mut ctx, stmt, owner,
-                                        );
-                                    }
+                                    g.with_event_script_guard(|eng| {
+                                        for stmt in on_event
+                                            .split([';', '\n'])
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            let _ = openros_script::execute_cli_line(
+                                                &mut vm, eng, &mut ctx, stmt, owner,
+                                            );
+                                        }
+                                    });
                                 }
                             }
                         }

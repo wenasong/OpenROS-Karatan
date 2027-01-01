@@ -698,27 +698,64 @@ if [ "$1" = "-c" ] && [ -n "$2" ]; then
             exec /usr/lib/sftp-server -d /rw/files
             ;;
         scp\ *|/usr/bin/scp\ *)
-            # [N-16] Allow standard scp flags (-O, -p, -r, -d, -t, -f) and multi-file args
+            # [N-16] Strictly allowlist standard scp flags (-f, -t, -r, -p, -d, -O, -v)
+            # and sandbox all file paths inside /rw/files (blocks -S/-o/-F and arbitrary file reads)
             case "$2" in
-                *[\;\|\&\`\$\<\>\(\)\{\}\"\']* )
+                *[\;\|\&\`\$\<\>\(\)\{\}\"\'\\]* )
                     echo "error: invalid characters in scp command" >&2
                     exit 1
                     ;;
             esac
-            # [N-14] Deny SCP uploads (-t) for read-only users
-            case " $2 " in
-                *" -t "*)
-                    CUR_USER="$(id -un 2>/dev/null || echo '')"
-                    if [ -n "$CUR_USER" ] && [ "$CUR_USER" != "admin" ] && [ "$CUR_USER" != "root" ]; then
-                        if /bin/openrosd exec "/user print" 2>/dev/null | grep -E " ${CUR_USER}[[:space:]]+read([[:space:]]|$)" >/dev/null 2>&1; then
-                            echo "error: not enough permissions for upload" >&2
-                            exit 1
+            mkdir -p /rw/files && cd /rw/files || exit 1
+            SCP_BIN="/usr/bin/scp"
+            [ -x "$SCP_BIN" ] || SCP_BIN="$(command -v scp 2>/dev/null || true)"
+            [ -x "$SCP_BIN" ] || { echo "error: scp not installed" >&2; exit 1; }
+            SCP_UPLOAD=0
+            set -f
+            # shellcheck disable=SC2086
+            set -- $2
+            set +f
+            CMD="$1"; shift
+            [ "$CMD" = "scp" ] || [ "$CMD" = "/usr/bin/scp" ] || { echo "error: invalid scp command" >&2; exit 1; }
+            PATH_COUNT=0
+            for tok in "$@"; do
+                case "$tok" in
+                    -f|-r|-p|-d|-O|-v) ;;
+                    -t) SCP_UPLOAD=1 ;;
+                    -*) echo "error: disallowed scp option '$tok'" >&2; exit 1 ;;
+                    *)
+                        PATH_COUNT=$((PATH_COUNT + 1))
+                        case "$tok" in
+                            *..*|-*) echo "error: path traversal not allowed" >&2; exit 1 ;;
+                            /*)
+                                case "$tok" in
+                                    /rw/files|/rw/files/*) ;;
+                                    *) echo "error: scp path must remain inside /rw/files" >&2; exit 1 ;;
+                                esac
+                                ;;
+                        esac
+                        REAL_P="$(readlink -f "$tok" 2>/dev/null || true)"
+                        if [ -n "$REAL_P" ]; then
+                            case "$REAL_P" in
+                                /rw/files|/rw/files/*) ;;
+                                *) echo "error: scp target escapes /rw/files" >&2; exit 1 ;;
+                            esac
                         fi
+                        ;;
+                esac
+            done
+            [ "$PATH_COUNT" -ge 1 ] || { echo "error: missing scp target path" >&2; exit 1; }
+            # [N-14] Deny SCP uploads (-t) for read-only users
+            if [ "$SCP_UPLOAD" = "1" ]; then
+                CUR_USER="$(id -un 2>/dev/null || echo '')"
+                if [ -n "$CUR_USER" ] && [ "$CUR_USER" != "admin" ] && [ "$CUR_USER" != "root" ]; then
+                    if /bin/openrosd exec "/user print" 2>/dev/null | grep -E " ${CUR_USER}[[:space:]]+read([[:space:]]|$)" >/dev/null 2>&1; then
+                        echo "error: not enough permissions for upload" >&2
+                        exit 1
                     fi
-                    ;;
-            esac
-            mkdir -p /rw/files && cd /rw/files
-            exec $2
+                fi
+            fi
+            exec "$SCP_BIN" "$@"
             ;;
     esac
     exec /bin/openrosd exec "$2"
@@ -820,8 +857,10 @@ export OPENROS_IPC_SOCKET=/run/openrosd.sock
 
 mkdir -p /dev/pts /rw/etc/openros /rw/etc/dropbear /rw/files /rw/packages /rw/upgrade /run/openros-ssh/admin/.ssh /etc/openros/packages.d /run/bird /etc/bird /run/frr /var/run/frr /var/tmp/frr /var/lib/frr /etc/frr /etc/swanctl/conf.d /etc/ppp/peers
 # /etc is a tmpfs overlay: keep the SSH host keys on /rw so they survive a reboot
+chmod 700 /rw/etc/openros /rw/etc/dropbear 2>/dev/null || true
 mount -o bind /rw/etc/dropbear /etc/dropbear 2>/dev/null || true
-chmod 1777 /rw/files 2>/dev/null || true
+chown 1000:1000 /rw/files 2>/dev/null || true
+chmod 750 /rw/files 2>/dev/null || true
 chown -R 1000:1000 /run/openros-ssh/admin 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 hostname OpenROS 2>/dev/null || true

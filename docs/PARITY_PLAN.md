@@ -1,6 +1,6 @@
 # OpenROS-Rust Full Parity Plan (Tier 5 – Tier 10)
 
-Rencana implementasi terstruktur untuk membawa **OpenROS-Rust** dari kondisi pasca **Tier 1–4** (`commit bfaa642`, ISO `45 MiB`, 519 menu schema + 72 core menu) menuju **paritas fungsional penuh** dengan `/home/dionipe/OpenROS` (`164` area fitur aktif di `config/features.conf`), sambil mempertahankan arsitektur **100% safe Rust**, performa tinggi, dan ISO yang ringan/modular.
+Rencana implementasi terstruktur untuk membawa **OpenROS-Rust** dari kondisi pasca **Tier 1–4** (`commit bfaa642`, ISO `45 MiB`, 519 menu schema + 72 core menu) menuju **paritas fungsional penuh** dengan upstream `OpenROS` legacy reference (`164` area fitur aktif di `config/features.conf`), sambil mempertahankan arsitektur **100% safe Rust**, performa tinggi, dan ISO yang ringan/modular.
 
 ---
 
@@ -82,7 +82,7 @@ Rencana implementasi terstruktur untuk membawa **OpenROS-Rust** dari kondisi pas
 
 ## Tier 8 — Full ISP Routing, MPLS/VPLS & Advanced QoS
 
-**Tujuan:** Paritas penuh fitur ISP & carrier routing dari `/home/dionipe/OpenROS`.
+**Tujuan:** Paritas penuh fitur ISP & carrier routing dari upstream `OpenROS` legacy reference.
 
 1. **Live FRR Operational Views & Protokol Lengkap**
    - Parse `vtysh -c '... json'` untuk mengisi: `/routing/bgp/session`, `/routing/bgp/advertisements`, `/routing/ospf/neighbor`, `/routing/ospf/lsa`, `/routing/bfd/session`, `/routing/rpki/session`.
@@ -116,7 +116,7 @@ Rencana implementasi terstruktur untuk membawa **OpenROS-Rust** dari kondisi pas
 
 ## Tier 10 — Enterprise VPN, Wireless, Storage & Optional Modular Packages
 
-**Tujuan:** Paritas 100% fitur opsional `/home/dionipe/OpenROS` tanpa membengkakkan ISO dasar (menggunakan modul `.sqfs` opsional atau build profile `--full`).
+**Tujuan:** Paritas 100% fitur opsional upstream `OpenROS` legacy reference tanpa membengkakkan ISO dasar (menggunakan modul `.sqfs` opsional atau build profile `--full`).
 
 1. **Additional VPN Servers & Clients**
    - OpenVPN (`ovpn-client`/`ovpn-server`), L2TP/IPsec (`xl2tpd`), SSTP, PPPoE Server (`accel-ppp`/native), dan RADIUS client (`/radius`, `/ppp/aaa`).

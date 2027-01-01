@@ -6,6 +6,8 @@
   <title>OpenROS-Karatan — Router OS open-source, ditulis dengan Rust (Upstream v0.8.11)</title>
   <meta name="description" content="OpenROS-Karatan (fork OpenROS-Rust v0.8.11): Router OS Rust dengan Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), dan Lenovo M90n-1 Nano IoT." />
   <meta name="theme-color" content="#15100E" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://api.github.com; base-uri 'self'; object-src 'none';" />
 
   <!-- Open Graph & Social Preview (Branding/Preview media sosial.png) -->
   <meta property="og:type" content="website" />
@@ -606,7 +608,7 @@
         <a href="#rilis">Rilis</a>
         <a href="docs.html">Dokumentasi</a>
         <a href="#sponsor">Sponsor</a>
-        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
@@ -615,7 +617,7 @@
     <!-- Hero Section -->
     <section class="hero">
       <div class="wrap">
-        <a class="version-pill" id="hero-version-pill" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener">v0.8.1-WO-next-20261229 · Upstream v0.8.11</a>
+        <a class="version-pill" id="hero-version-pill" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener noreferrer">v0.8.1-WO-next-20261229 · Upstream v0.8.11</a>
 
         <h1>
           Router OS open-source,<br />
@@ -630,7 +632,7 @@
 
         <div class="cta-row">
           <a class="btn btn-primary" id="hero-dl-btn" href="#rilis">Unduh v0.8.1-WO-next-20261229</a>
-          <a class="btn btn-secondary" href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">Lihat source code</a>
+          <a class="btn btn-secondary" href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener noreferrer">Lihat source code</a>
           <a class="btn btn-secondary" href="docs.html#m90n-iot">Panduan M90n-1 IoT</a>
         </div>
 
@@ -758,7 +760,7 @@
               <div class="release-meta" id="pkg-name">openros-rust-0.8.1-WO-next-20261229-x86_64.orospkg</div>
               <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap">
                 <a class="btn btn-primary" id="pkg-dl" href="https://github.com/wenasong/OpenROS-Karatan/releases/download/v0.8.1-WO-next-20261229/openros-rust-0.8.1-WO-next-20261229-x86_64.orospkg">Unduh .orospkg</a>
-                <a class="btn btn-secondary" id="rel-page" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener">Catatan rilis</a>
+                <a class="btn btn-secondary" id="rel-page" href="https://github.com/wenasong/OpenROS-Karatan/releases/tag/v0.8.1-WO-next-20261229" target="_blank" rel="noopener noreferrer">Catatan rilis</a>
               </div>
             </div>
           </div>
@@ -767,17 +769,17 @@
         <div class="release-card" style="margin-top:18px">
           <div>
             <h3>Paket Ekstra Modular (OverlayFS) &amp; Upstream Cloud Image (.qcow2)</h3>
-            <p>Pasang fitur tambahan secara terpisah lewat <code>/system package update download package=&lt;nama&gt;</code> atau unduh dari rilis upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">OpenROS-Rust v0.8.11</a> (termasuk Cloud Image <code>.qcow2</code> Proxmox/KVM — lihat <a href="docs.html#cloud-init">panduan Cloud-Init</a>):</p>
+            <p>Pasang fitur tambahan secara terpisah lewat <code>/system package update download package=&lt;nama&gt;</code> atau unduh dari rilis upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Rust v0.8.11</a> (termasuk Cloud Image <code>.qcow2</code> Proxmox/KVM — lihat <a href="docs.html#cloud-init">panduan Cloud-Init</a>):</p>
             <div class="pkg-chips" id="extra-pkg-chips">
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">container</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">user-manager</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">proxy-lb</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">iot</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">ups</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">gps</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">ipv6-ra</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">extra-tools</a>
-              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">all-extra-packages.tar.gz</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">container</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">user-manager</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">proxy-lb</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">iot</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">ups</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">gps</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">ipv6-ra</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">extra-tools</a>
+              <a class="pkg-chip" href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">all-extra-packages.tar.gz</a>
             </div>
           </div>
         </div>
@@ -812,7 +814,7 @@
               <div class="release-meta" id="sec-meta-line">Terakhir diaudit: memuat...</div>
               <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap">
                 <a class="btn btn-secondary" href="docs.html#security-cve-kev">Panduan CVE/KEV &amp; Fast-Rebuild</a>
-                <a class="btn btn-secondary" href="assets/security-status.json" target="_blank" rel="noopener">Lihat JSON Audit</a>
+                <a class="btn btn-secondary" href="assets/security-status.json" target="_blank" rel="noopener noreferrer">Lihat JSON Audit</a>
               </div>
             </div>
           </div>
@@ -841,34 +843,34 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
         <h2 class="section-title">Sponsor</h2>
         <div class="sponsor-grid">
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://idve.cloud" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://idve.cloud" target="_blank" rel="noopener noreferrer">
               <img src="assets/sponsor/idve.png" alt="IDVE Cloud" loading="lazy" />
             </a>
             <div class="sponsor-name">IDVE</div>
             <div class="sponsor-links">
-              <a href="https://idve.cloud" target="_blank" rel="noopener">idve.cloud</a>
+              <a href="https://idve.cloud" target="_blank" rel="noopener noreferrer">idve.cloud</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://idbsd.com" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://idbsd.com" target="_blank" rel="noopener noreferrer">
               <img src="assets/sponsor/indobsd.png" alt="IndoBSD" loading="lazy" />
             </a>
             <div class="sponsor-name">IndoBSD</div>
             <div class="sponsor-links">
-              <a href="https://idbsd.com" target="_blank" rel="noopener">idbsd.com</a>
+              <a href="https://idbsd.com" target="_blank" rel="noopener noreferrer">idbsd.com</a>
               <span>&middot;</span>
-              <a href="https://indobsd.id" target="_blank" rel="noopener">indobsd.id</a>
+              <a href="https://indobsd.id" target="_blank" rel="noopener noreferrer">indobsd.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://nocs-system.com" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://nocs-system.com" target="_blank" rel="noopener noreferrer">
               <img class="square" src="assets/sponsor/noc-system.png" alt="NOCS System" loading="lazy" />
             </a>
             <div class="sponsor-name">NOCS</div>
             <div class="sponsor-links">
-              <a href="https://nocs-system.com" target="_blank" rel="noopener">nocs-system.com</a>
+              <a href="https://nocs-system.com" target="_blank" rel="noopener noreferrer">nocs-system.com</a>
             </div>
           </div>
 
@@ -883,192 +885,192 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://leleradius.com/" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://leleradius.com/" target="_blank" rel="noopener noreferrer">
               <img src="assets/sponsor/leleradius.png" alt="LeleRadius" loading="lazy" />
             </a>
             <div class="sponsor-name">LeleRadius</div>
             <div class="sponsor-links">
-              <a href="https://leleradius.com/" target="_blank" rel="noopener">leleradius.com</a>
+              <a href="https://leleradius.com/" target="_blank" rel="noopener noreferrer">leleradius.com</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://netadmin.jasafix.com/" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://netadmin.jasafix.com/" target="_blank" rel="noopener noreferrer">
               <img src="assets/sponsor/netadmin-jasafix.png" alt="NetAdmin by JasaFix" loading="lazy" />
             </a>
             <div class="sponsor-name">NetAdmin by JasaFix</div>
             <div class="sponsor-links">
-              <a href="https://netadmin.jasafix.com/" target="_blank" rel="noopener">netadmin.jasafix.com</a>
+              <a href="https://netadmin.jasafix.com/" target="_blank" rel="noopener noreferrer">netadmin.jasafix.com</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://maxcloud.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://maxcloud.id" target="_blank" rel="noopener noreferrer">
               <img src="assets/sponsor/maxcloud.png" alt="Maxcloud" loading="lazy" />
             </a>
             <div class="sponsor-name">Maxcloud</div>
             <div class="sponsor-links">
-              <a href="https://maxcloud.id" target="_blank" rel="noopener">maxcloud.id</a>
+              <a href="https://maxcloud.id" target="_blank" rel="noopener noreferrer">maxcloud.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://gugik.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://gugik.id" target="_blank" rel="noopener noreferrer">
               <img src="assets/sponsor/gugik.png" alt="Gugik" loading="lazy" />
             </a>
             <div class="sponsor-name">Gugik</div>
             <div class="sponsor-links">
-              <a href="https://gugik.id" target="_blank" rel="noopener">gugik.id</a>
+              <a href="https://gugik.id" target="_blank" rel="noopener noreferrer">gugik.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://kasuari.net" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://kasuari.net" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/kasuari.png" alt="Kasuari Network" loading="lazy" />
             </a>
             <div class="sponsor-name">Kasuari Network</div>
             <div class="sponsor-links">
-              <a href="https://kasuari.net" target="_blank" rel="noopener">kasuari.net</a>
+              <a href="https://kasuari.net" target="_blank" rel="noopener noreferrer">kasuari.net</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://pulgam.biz.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://pulgam.biz.id" target="_blank" rel="noopener noreferrer">
               <img class="square blend-dark" src="assets/sponsor/pulgam.png" alt="Pulgam" loading="lazy" />
             </a>
             <div class="sponsor-name">Pulgam</div>
             <div class="sponsor-links">
-              <a href="https://pulgam.biz.id" target="_blank" rel="noopener">pulgam.biz.id</a>
+              <a href="https://pulgam.biz.id" target="_blank" rel="noopener noreferrer">pulgam.biz.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://datavia.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://datavia.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/datavia.png" alt="Datavia" loading="lazy" />
             </a>
             <div class="sponsor-name">Datavia</div>
             <div class="sponsor-links">
-              <a href="https://datavia.id" target="_blank" rel="noopener">datavia.id</a>
+              <a href="https://datavia.id" target="_blank" rel="noopener noreferrer">datavia.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://onebilling.cloud" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://onebilling.cloud" target="_blank" rel="noopener noreferrer">
               <img class="square blend-dark" src="assets/sponsor/onebilling.png" alt="OneBilling" loading="lazy" />
             </a>
             <div class="sponsor-name">OneBilling</div>
             <div class="sponsor-links">
-              <a href="https://onebilling.cloud" target="_blank" rel="noopener">onebilling.cloud</a>
+              <a href="https://onebilling.cloud" target="_blank" rel="noopener noreferrer">onebilling.cloud</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://portal.uwais.net.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://portal.uwais.net.id" target="_blank" rel="noopener noreferrer">
               <img class="square blend-dark" src="assets/sponsor/uwais.png" alt="Uwais SuperApps" loading="lazy" />
             </a>
             <div class="sponsor-name">Uwais SuperApps</div>
             <div class="sponsor-links">
-              <a href="https://portal.uwais.net.id" target="_blank" rel="noopener">portal.uwais.net.id</a>
+              <a href="https://portal.uwais.net.id" target="_blank" rel="noopener noreferrer">portal.uwais.net.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://mikhmon.link" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://mikhmon.link" target="_blank" rel="noopener noreferrer">
               <img class="square blend-dark" src="assets/sponsor/mikhmon.png" alt="Mikhmon Online" loading="lazy" />
             </a>
             <div class="sponsor-name">Mikhmon Online</div>
             <div class="sponsor-links">
-              <a href="https://mikhmon.link" target="_blank" rel="noopener">mikhmon.link</a>
+              <a href="https://mikhmon.link" target="_blank" rel="noopener noreferrer">mikhmon.link</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://gesitnet.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://gesitnet.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/gesitnet.png" alt="GeSITNET" loading="lazy" />
             </a>
             <div class="sponsor-name">GeSITNET</div>
             <div class="sponsor-links">
-              <a href="https://gesitnet.id" target="_blank" rel="noopener">gesitnet.id</a>
+              <a href="https://gesitnet.id" target="_blank" rel="noopener noreferrer">gesitnet.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://zetset.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://zetset.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/zetset.png" alt="Zetset" loading="lazy" />
             </a>
             <div class="sponsor-name">Zetset</div>
             <div class="sponsor-links">
-              <a href="https://zetset.id" target="_blank" rel="noopener">zetset.id</a>
+              <a href="https://zetset.id" target="_blank" rel="noopener noreferrer">zetset.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://boxphone.io" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://boxphone.io" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/boxphone.png" alt="BoxPhone" loading="lazy" />
             </a>
             <div class="sponsor-name">BoxPhone</div>
             <div class="sponsor-links">
-              <a href="https://boxphone.io" target="_blank" rel="noopener">boxphone.io</a>
+              <a href="https://boxphone.io" target="_blank" rel="noopener noreferrer">boxphone.io</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://sumopod.com" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://sumopod.com" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/sumopod.png" alt="SumoPod" loading="lazy" />
             </a>
             <div class="sponsor-name">SumoPod</div>
             <div class="sponsor-links">
-              <a href="https://sumopod.com" target="_blank" rel="noopener">sumopod.com</a>
+              <a href="https://sumopod.com" target="_blank" rel="noopener noreferrer">sumopod.com</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://maintek.net.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://maintek.net.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/maintek.png" alt="MAJUIN - PT Maintek Juara Intisolusi" loading="lazy" />
             </a>
             <div class="sponsor-name">MAJUIN</div>
             <div class="sponsor-links">
-              <a href="https://maintek.net.id" target="_blank" rel="noopener">maintek.net.id</a>
+              <a href="https://maintek.net.id" target="_blank" rel="noopener noreferrer">maintek.net.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://hosmon.net" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://hosmon.net" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/hosmon.png" alt="HOSMON.NET" loading="lazy" />
             </a>
             <div class="sponsor-name">HOSMON.NET</div>
             <div class="sponsor-links">
-              <a href="https://hosmon.net" target="_blank" rel="noopener">hosmon.net</a>
+              <a href="https://hosmon.net" target="_blank" rel="noopener noreferrer">hosmon.net</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://www.kencengsolusindo.co.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://www.kencengsolusindo.co.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/kencengsolusindo.png" alt="Kenceng Solusindo" loading="lazy" />
             </a>
             <div class="sponsor-name">Kenceng Solusindo</div>
             <div class="sponsor-links">
-              <a href="https://www.kencengsolusindo.co.id" target="_blank" rel="noopener">kencengsolusindo.co.id</a>
+              <a href="https://www.kencengsolusindo.co.id" target="_blank" rel="noopener noreferrer">kencengsolusindo.co.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://winartha.net.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://winartha.net.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/winartha.png" alt="WinArtha" loading="lazy" />
             </a>
             <div class="sponsor-name">WinArtha</div>
             <div class="sponsor-links">
-              <a href="https://winartha.net.id" target="_blank" rel="noopener">winartha.net.id</a>
+              <a href="https://winartha.net.id" target="_blank" rel="noopener noreferrer">winartha.net.id</a>
             </div>
           </div>
 
           <div class="sponsor-card">
-            <a class="sponsor-logo-mat" href="https://cloudolt.id" target="_blank" rel="noopener">
+            <a class="sponsor-logo-mat" href="https://cloudolt.id" target="_blank" rel="noopener noreferrer">
               <img class="blend-dark" src="assets/sponsor/cloudolt.png" alt="CloudOLT" loading="lazy" />
             </a>
             <div class="sponsor-name">CloudOLT</div>
             <div class="sponsor-links">
-              <a href="https://cloudolt.id" target="_blank" rel="noopener">cloudolt.id</a>
+              <a href="https://cloudolt.id" target="_blank" rel="noopener noreferrer">cloudolt.id</a>
             </div>
           </div>
         </div>
@@ -1082,8 +1084,8 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
       <span>OpenROS-Karatan adalah fork independen dari OpenROS-Rust (MIT License) dan tidak berafiliasi dengan MikroTik. RouterOS dan WinBox adalah merek milik MikroTik.</span>
       <div class="footer-links">
         <a href="docs.html">Dokumentasi</a>
-        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">github.com/wenasong/OpenROS-Karatan</a>
-        <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener">Upstream: OpenROS-Rust</a>
+        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener noreferrer">github.com/wenasong/OpenROS-Karatan</a>
+        <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener noreferrer">Upstream: OpenROS-Rust</a>
       </div>
     </div>
   </footer>
@@ -1101,6 +1103,16 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
 
     // Automatically refresh download links from latest OpenROS-Karatan GitHub Release
     (async function hydrateLatestRelease() {
+      const safeGitHubUrl = (raw) => {
+        try {
+          const u = new URL(String(raw || ""));
+          if (u.protocol !== "https:") return null;
+          if (u.hostname !== "github.com" && u.hostname !== "objects.githubusercontent.com" && u.hostname !== "release-assets.githubusercontent.com") return null;
+          return u.href;
+        } catch (_) {
+          return null;
+        }
+      };
       try {
         const res = await fetch("https://api.github.com/repos/wenasong/OpenROS-Karatan/releases/latest", {
           headers: { Accept: "application/vnd.github+json" }
@@ -1112,9 +1124,10 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
         document.getElementById("hero-version-pill").textContent = tag + " · Upstream v0.8.11";
         document.getElementById("hero-dl-btn").textContent = "Unduh " + tag;
         document.getElementById("release-ver-label").textContent = tag;
-        if (rel.html_url) {
-          document.getElementById("hero-version-pill").href = rel.html_url;
-          document.getElementById("rel-page").href = rel.html_url;
+        const relUrl = safeGitHubUrl(rel.html_url);
+        if (relUrl) {
+          document.getElementById("hero-version-pill").href = relUrl;
+          document.getElementById("rel-page").href = relUrl;
         }
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
         const iso = assets.find((a) => a.name.startsWith("openros-rust-") && a.name.endsWith(".iso"));
@@ -1122,26 +1135,31 @@ sudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit</pre>
         const m90nIso = assets.find((a) => a.name.startsWith("openros-karatan-m90n-iot-") && a.name.endsWith(".iso"));
         const pkg = assets.find((a) => a.name.startsWith("openros-rust-") && a.name.endsWith(".orospkg"));
         const sha = assets.find((a) => a.name === "SHA256SUMS");
-        if (iso) {
+        const isoUrl = iso && safeGitHubUrl(iso.browser_download_url);
+        if (iso && isoUrl) {
           document.getElementById("iso-name").textContent = iso.name;
-          document.getElementById("iso-dl").href = iso.browser_download_url;
+          document.getElementById("iso-dl").href = isoUrl;
         }
-        if (m90nUsb) {
+        const m90nUsbUrl = m90nUsb && safeGitHubUrl(m90nUsb.browser_download_url);
+        if (m90nUsb && m90nUsbUrl) {
           const mn = document.getElementById("m90n-name");
           const md = document.getElementById("m90n-dl");
           if (mn) mn.textContent = m90nUsb.name;
-          if (md) md.href = m90nUsb.browser_download_url;
+          if (md) md.href = m90nUsbUrl;
         }
-        if (m90nIso) {
+        const m90nIsoUrl = m90nIso && safeGitHubUrl(m90nIso.browser_download_url);
+        if (m90nIso && m90nIsoUrl) {
           const mi = document.getElementById("m90n-iso-dl");
-          if (mi) mi.href = m90nIso.browser_download_url;
+          if (mi) mi.href = m90nIsoUrl;
         }
-        if (pkg) {
+        const pkgUrl = pkg && safeGitHubUrl(pkg.browser_download_url);
+        if (pkg && pkgUrl) {
           document.getElementById("pkg-name").textContent = pkg.name;
-          document.getElementById("pkg-dl").href = pkg.browser_download_url;
+          document.getElementById("pkg-dl").href = pkgUrl;
         }
-        if (sha) {
-          document.getElementById("sha-dl").href = sha.browser_download_url;
+        const shaUrl = sha && safeGitHubUrl(sha.browser_download_url);
+        if (sha && shaUrl) {
+          document.getElementById("sha-dl").href = shaUrl;
         }
       } catch (_) {
         // Keep static v0.8.1-WO-next-20261229 fallback links silently

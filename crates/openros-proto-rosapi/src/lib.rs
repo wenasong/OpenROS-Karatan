@@ -293,6 +293,7 @@ pub async fn serve_async<B: SystemBackend + 'static>(
             drop(stream);
             continue;
         }
+        let peer_ip = peer.ip().to_string();
         let engine = Arc::clone(&engine);
         let auth = Arc::clone(&auth);
         #[cfg(feature = "tls")]
@@ -302,12 +303,13 @@ pub async fn serve_async<B: SystemBackend + 'static>(
             if let Some(acc) = acceptor {
                 if let Ok(tls_stream) = acc.accept(stream).await {
                     let (mut r, mut w) = tokio::io::split(tls_stream);
-                    let _ = handle_session_async(&mut r, &mut w, engine, auth).await;
+                    let _ = handle_session_async_with_peer(&mut r, &mut w, engine, auth, &peer_ip)
+                        .await;
                 }
                 return;
             }
             let (mut r, mut w) = tokio::io::split(stream);
-            let _ = handle_session_async(&mut r, &mut w, engine, auth).await;
+            let _ = handle_session_async_with_peer(&mut r, &mut w, engine, auth, &peer_ip).await;
         });
     }
 }
@@ -326,6 +328,19 @@ pub fn serve<B: SystemBackend + 'static>(
 struct SessionState {
     logged_in: bool,
     actor: String,
+    peer_ip: String,
+}
+
+fn is_valid_api_attr_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'"' | b'\'' | b'=' | b';' | b'\\' | b'`')
+        })
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn process_sentence<B: SystemBackend>(
@@ -342,6 +357,16 @@ fn process_sentence<B: SystemBackend>(
     let mut frames = Vec::new();
 
     if cmd == "/login" {
+        // [MED-07] Enforce shared per-IP brute-force lockout on ROSAPI /login
+        {
+            let guard = auth.lock().expect("auth mutex poisoned");
+            if let Some(rem) = guard.is_ip_locked(&state.peer_ip) {
+                let msg = format!("=message=too many failed logins; try again in {rem}s");
+                frames.push(encode_reply("!trap", &[&msg], tag.as_deref()));
+                frames.push(encode_reply("!done", &[], tag.as_deref()));
+                return frames;
+            }
+        }
         let name = words
             .iter()
             .find_map(|w| w.strip_prefix("=name="))
@@ -351,8 +376,14 @@ fn process_sentence<B: SystemBackend>(
             .find_map(|w| w.strip_prefix("=password="))
             .unwrap_or("");
         let auth_res = {
-            let guard = auth.lock().expect("auth mutex poisoned");
-            guard.authenticate(name, pass, Policy::Api)
+            let mut guard = auth.lock().expect("auth mutex poisoned");
+            let res = guard.authenticate(name, pass, Policy::Api);
+            if res.is_ok() {
+                guard.record_login_success(&state.peer_ip);
+            } else {
+                guard.record_login_failure(&state.peer_ip);
+            }
+            res
         };
         match auth_res {
             Ok(canonical) => {
@@ -405,6 +436,21 @@ fn process_sentence<B: SystemBackend>(
     }
 
     if cmd == "/cancel" {
+        frames.push(encode_reply("!done", &[], tag.as_deref()));
+        return frames;
+    }
+
+    if cmd.is_empty()
+        || !cmd.starts_with('/')
+        || cmd.bytes().any(|b| {
+            b.is_ascii_whitespace() || b.is_ascii_control() || matches!(b, b';' | b'"' | b'\'')
+        })
+    {
+        frames.push(encode_reply(
+            "!trap",
+            &["=message=invalid command path"],
+            tag.as_deref(),
+        ));
         frames.push(encode_reply("!done", &[], tag.as_deref()));
         return frames;
     }
@@ -489,6 +535,13 @@ fn process_sentence<B: SystemBackend>(
                 } else {
                     k
                 };
+                // [HIGH-06] Reject malformed attribute keys to prevent CLI token injection.
+                if !is_valid_api_attr_key(mapped_k) {
+                    let msg = format!("=message=invalid attribute key '{mapped_k}'");
+                    frames.push(encode_reply("!trap", &[&msg], tag.as_deref()));
+                    frames.push(encode_reply("!done", &[], tag.as_deref()));
+                    return frames;
+                }
                 cli_parts.push(format!("{mapped_k}={}", quote_cli_value(v)));
             } else {
                 cli_parts.push(quote_cli_value(attr));
@@ -609,6 +662,33 @@ fn process_sentence<B: SystemBackend>(
     frames
 }
 
+/// Async session handler over any `AsyncRead`/`AsyncWrite` stream (plain TCP or TLS),
+/// enforcing per-IP brute-force lockout for `peer_ip`.
+pub async fn handle_session_async_with_peer<R, W, B>(
+    reader: &mut R,
+    writer: &mut W,
+    engine: Arc<Mutex<Engine<B>>>,
+    auth: Arc<Mutex<AuthStore>>,
+    peer_ip: &str,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    B: SystemBackend,
+{
+    let mut state = SessionState {
+        logged_in: false,
+        actor: String::from("anonymous"),
+        peer_ip: peer_ip.to_string(),
+    };
+    while let Some(words) = read_sentence_async(reader).await? {
+        for frame in process_sentence(&words, &mut state, &engine, &auth) {
+            writer.write_all(&frame).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Async session handler over any `AsyncRead`/`AsyncWrite` stream (plain TCP or TLS).
 pub async fn handle_session_async<R, W, B>(
     reader: &mut R,
@@ -621,16 +701,7 @@ where
     W: AsyncWrite + Unpin,
     B: SystemBackend,
 {
-    let mut state = SessionState {
-        logged_in: false,
-        actor: String::from("anonymous"),
-    };
-    while let Some(words) = read_sentence_async(reader).await? {
-        for frame in process_sentence(&words, &mut state, &engine, &auth) {
-            writer.write_all(&frame).await?;
-        }
-    }
-    Ok(())
+    handle_session_async_with_peer(reader, writer, engine, auth, "127.0.0.1").await
 }
 
 /// Synchronous session handler for in-memory cursor tests.
@@ -644,6 +715,7 @@ pub fn handle_session<R: Read, W: Write, B: SystemBackend>(
     let mut state = SessionState {
         logged_in: false,
         actor: String::from("anonymous"),
+        peer_ip: String::from("127.0.0.1"),
     };
     while let Some(words) = read_sentence(reader)? {
         for frame in process_sentence(&words, &mut state, &engine, &auth) {
@@ -902,5 +974,88 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         );
         assert_eq!(replies[8], vec!["!done", ".tag=6"]);
         assert_eq!(replies[9], vec!["!done", ".tag=7"]);
+    }
+
+    #[test]
+    fn rosapi_enforces_bruteforce_lockout_and_rejects_injected_keys() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("goodpw")));
+
+        let mut state = SessionState {
+            logged_in: false,
+            actor: "anonymous".into(),
+            peer_ip: "203.0.113.55".into(),
+        };
+
+        // 5 failed logins trigger 300s IP lockout even for a valid password on attempt #6
+        for _ in 0..5 {
+            let frames = process_sentence(
+                &[
+                    "/login".into(),
+                    "=name=admin".into(),
+                    "=password=wrong".into(),
+                ],
+                &mut state,
+                &engine,
+                &auth,
+            );
+            assert!(!state.logged_in);
+            assert!(!frames.is_empty());
+        }
+        let locked_frames = process_sentence(
+            &[
+                "/login".into(),
+                "=name=admin".into(),
+                "=password=goodpw".into(),
+            ],
+            &mut state,
+            &engine,
+            &auth,
+        );
+        assert!(!state.logged_in);
+        let locked_text: String = locked_frames
+            .iter()
+            .map(|f| String::from_utf8_lossy(f).to_string())
+            .collect();
+        assert!(
+            locked_text.contains("too many failed logins"),
+            "expected lockout message, got: {locked_text}"
+        );
+
+        // Fresh peer logs in and attempts CLI token injection via attribute key
+        let mut state2 = SessionState {
+            logged_in: false,
+            actor: "anonymous".into(),
+            peer_ip: "203.0.113.56".into(),
+        };
+        let _ = process_sentence(
+            &[
+                "/login".into(),
+                "=name=admin".into(),
+                "=password=goodpw".into(),
+            ],
+            &mut state2,
+            &engine,
+            &auth,
+        );
+        assert!(state2.logged_in);
+
+        let bad_key_frames = process_sentence(
+            &[
+                "/ip/address/add".into(),
+                "=address group=full=192.0.2.1/24".into(),
+            ],
+            &mut state2,
+            &engine,
+            &auth,
+        );
+        let bad_text: String = bad_key_frames
+            .iter()
+            .map(|f| String::from_utf8_lossy(f).to_string())
+            .collect();
+        assert!(
+            bad_text.contains("invalid attribute key"),
+            "expected invalid attribute key rejection, got: {bad_text}"
+        );
     }
 }

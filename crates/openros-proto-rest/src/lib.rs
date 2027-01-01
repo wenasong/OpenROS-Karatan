@@ -836,14 +836,16 @@ fn authorize_rest_request<B: SystemBackend>(
                         &json!({"error": 403, "message": "not enough permissions"}),
                     ));
                 }
-                // [V-03] Mutating /user, /user/group, raw daemon configs, or container runtime
-                // requires `policy` (not just `write`).
+                // [V-03] & [HIGH-03] Mutating /user, /user/group, raw daemon configs, container
+                // runtime/CRUD, or package updates requires `policy` (not just `write`).
+                // Normalize trailing slashes so `/rest/.../` cannot bypass the check.
                 let rest_sub = req
                     .path
                     .split('?')
                     .next()
                     .unwrap_or(&req.path)
-                    .trim_start_matches("/rest/");
+                    .trim_start_matches("/rest/")
+                    .trim_end_matches('/');
                 if is_write
                     && (rest_sub == "user"
                         || rest_sub.starts_with("user/")
@@ -851,7 +853,13 @@ fn authorize_rest_request<B: SystemBackend>(
                         || rest_sub.starts_with("generic/user/")
                         || rest_sub == "routing/bird/custom-config"
                         || rest_sub == "tool/proxy-lb/raw-config"
-                        || rest_sub == "container/action")
+                        || rest_sub == "container/action"
+                        || rest_sub == "generic/container"
+                        || rest_sub.starts_with("generic/container/")
+                        || rest_sub == "system/package/update"
+                        || rest_sub.starts_with("system/package/update/")
+                        || rest_sub == "generic/system/package/update"
+                        || rest_sub.starts_with("generic/system/package/update/"))
                     && !guard.has_policy(&canonical, Policy::Policy)
                 {
                     return Err(HttpResponse::json(
@@ -949,7 +957,7 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
     }
 
     // MikroTik-compatible Web Portals: MRTG Graphing (/graphs/, /graph, /mrtg) & User Manager (/userman, /um)
-    if let Some(resp) = portals::handle_web_portals(req, path_only, engine) {
+    if let Some(resp) = portals::handle_web_portals(req, path_only, engine, auth) {
         return resp;
     }
 
@@ -1348,10 +1356,20 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
             .and_then(|v| v.as_str())
             .unwrap_or("127.0.0.1");
         let port = val.get("port").and_then(|v| v.as_u64()).unwrap_or(1812) as u16;
+        let is_loopback = matches!(address.trim(), "" | "127.0.0.1" | "::1" | "localhost");
         let secret = val
             .get("secret")
             .and_then(|v| v.as_str())
-            .unwrap_or("openros-radius-secret");
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                if is_loopback {
+                    openros_engine::user_manager::local_radius_secret()
+                } else {
+                    String::new()
+                }
+            });
         let live = {
             let guard = engine.lock().expect("engine mutex poisoned");
             guard.files_dir() == std::path::Path::new("/rw/files")
@@ -1364,7 +1382,7 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
             );
         }
         return match openros_engine::user_manager::test_radius_auth(
-            username, password, address, port, secret,
+            username, password, address, port, &secret,
         ) {
             Ok(out) => HttpResponse::json(200, "OK", &json!({"ok": true, "output": out})),
             Err(e) => HttpResponse::json(400, "Bad Request", &json!({"error": 400, "message": e})),
@@ -1837,9 +1855,19 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
             .filter(|s| matches!(*s, "long-term" | "stable" | "testing" | "development"));
 
         if action == "cancel" {
-            let _ = openros_engine::packages::cancel_active_update_job();
+            let signaled = openros_engine::packages::cancel_active_update_job();
+            let still_running = openros_engine::packages::is_update_job_running();
             let mut g = engine.lock().expect("engine mutex poisoned");
             let mut st = g.package_update_state();
+            if signaled && still_running {
+                st.status = "cancelling...".into();
+                let _ = g.save_package_update_state(&st);
+                return HttpResponse::json(
+                    200,
+                    "OK",
+                    &json!({"ok": true, "status": st.status, "state": st.state, "busy": true}),
+                );
+            }
             st.state = 0;
             st.status = "Cancelled".into();
             let _ = g.save_package_update_state(&st);
@@ -1908,12 +1936,15 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                     }
                 };
                 if act == "check" {
-                    if let Err(e) = openros_engine::packages::check_for_updates_with_progress(
+                    if let Err(e) = openros_engine::packages::check_for_updates_cancellable(
                         &mut job_st,
+                        Some(&cancel),
                         &mut on_progress,
                     ) {
                         job_st.state = 0;
-                        job_st.status = if e.starts_with("ERROR:") {
+                        job_st.status = if e == "Cancelled" {
+                            "Cancelled".into()
+                        } else if e.starts_with("ERROR:") {
                             e
                         } else {
                             format!("ERROR: {e}")
@@ -2177,6 +2208,23 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
         let hs_pass = fields.get("admin_password").cloned().unwrap_or_default();
         let masquerade = fields.get("masquerade").map(String::as_str) != Some("no");
 
+        if [local_cidr.as_str(), iface.as_str(), dns_servers.as_str()]
+            .iter()
+            .any(|v| {
+                v.bytes().any(|b| {
+                    b.is_ascii_whitespace()
+                        || b.is_ascii_control()
+                        || matches!(b, b'"' | b'\'' | b';' | b'\\')
+                })
+            })
+        {
+            return HttpResponse::json(
+                400,
+                "Bad Request",
+                &json!({"error": 400, "message": "invalid whitespace or control characters in hotspot setup parameters"}),
+            );
+        }
+
         let mut g = engine.lock().expect("engine mutex poisoned");
         let existing_addrs = g.backend().list_addresses();
         if !existing_addrs
@@ -2184,7 +2232,11 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
             .any(|a| a.interface == iface && a.address.starts_with(&local_ip))
         {
             let _ = g.execute(
-                &format!("/ip address add address={local_cidr} interface={iface}"),
+                &format!(
+                    "/ip address add address={} interface={}",
+                    quote_rest_cli_value(&local_cidr),
+                    quote_rest_cli_value(&iface)
+                ),
                 &actor,
             );
         }
@@ -2203,13 +2255,17 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
         if masquerade {
             let _ = g.execute(
                 &format!(
-                    "/ip firewall nat add chain=srcnat src-address={local_cidr} action=masquerade comment=\"masquerade hotspot network\""
+                    "/ip firewall nat add chain=srcnat src-address={} action=masquerade comment=\"masquerade hotspot network\"",
+                    quote_rest_cli_value(&local_cidr)
                 ),
                 &actor,
             );
         }
         let _ = g.execute(
-            &format!("/ip dns set servers={dns_servers} allow-remote-requests=yes"),
+            &format!(
+                "/ip dns set servers={} allow-remote-requests=yes",
+                quote_rest_cli_value(&dns_servers)
+            ),
             &actor,
         );
 
@@ -2498,8 +2554,19 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                             | "send"
                             | "fcc-unlock"
                             | "m2-power-on"
+                            | "m2-power"
                             | "poe-out"
                             | "usb-power-reset"
+                            | "downgrade"
+                            | "download"
+                            | "cancel"
+                            | "sign"
+                            | "fetch"
+                            | "wol"
+                            | "sup-output"
+                            | "apply"
+                            | "undo"
+                            | "redo"
                     )
             });
             if is_mutating_segment {
@@ -2528,7 +2595,7 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                 return HttpResponse::json(
                     400,
                     "Bad Request",
-                    &json!({"error": 400, "message": "expected JSON object body"}),
+                    &json!({"error": 400, "message": "expected JSON object body with valid attribute keys"}),
                 );
             };
             (format!("/{menu_path} add"), attrs)
@@ -2546,7 +2613,7 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                 return HttpResponse::json(
                     400,
                     "Bad Request",
-                    &json!({"error": 400, "message": "expected JSON object body"}),
+                    &json!({"error": 400, "message": "expected JSON object body with valid attribute keys"}),
                 );
             };
             // [P-01] Never wipe a user's password when PATCH /rest/user/<id> sends password:""
@@ -2554,6 +2621,13 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                 attrs.retain(|a| a != "password=\"\"" && a != "password=");
             }
             let item_id = percent_decode(raw_id);
+            if !is_valid_rest_item_id(&item_id) {
+                return HttpResponse::json(
+                    400,
+                    "Bad Request",
+                    &json!({"error": 400, "message": "invalid item id"}),
+                );
+            }
             (format!("/{parent} set {item_id}"), attrs)
         }
         "POST" => {
@@ -2587,6 +2661,13 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                     if k == ".proplist" || k == ".query" {
                         continue;
                     }
+                    if !is_valid_rest_attr_key(&k) {
+                        return HttpResponse::json(
+                            400,
+                            "Bad Request",
+                            &json!({"error": 400, "message": format!("invalid attribute key '{k}'")}),
+                        );
+                    }
                     let vs = match v {
                         JsonValue::String(s) => s,
                         JsonValue::Bool(b) => {
@@ -2598,11 +2679,7 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                         }
                         other => other.to_string(),
                     };
-                    if vs.contains(' ') {
-                        filtered_attrs.push(format!("{k}=\"{}\"", vs.replace('"', "\\\"")));
-                    } else {
-                        filtered_attrs.push(format!("{k}={vs}"));
-                    }
+                    filtered_attrs.push(format!("{k}={}", quote_rest_cli_value(&vs)));
                 }
                 (format!("/{menu_path}"), filtered_attrs)
             } else {
@@ -2610,7 +2687,7 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                     return HttpResponse::json(
                         400,
                         "Bad Request",
-                        &json!({"error": 400, "message": "expected JSON object body"}),
+                        &json!({"error": 400, "message": "expected JSON object body with valid attribute keys"}),
                     );
                 };
                 if menu_path.ends_with("/print")
@@ -2629,6 +2706,13 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
         "DELETE" => {
             if let Some((parent, raw_id)) = menu_path.rsplit_once('/') {
                 let item_id = percent_decode(raw_id);
+                if !is_valid_rest_item_id(&item_id) {
+                    return HttpResponse::json(
+                        400,
+                        "Bad Request",
+                        &json!({"error": 400, "message": "invalid item id"}),
+                    );
+                }
                 (format!("/{parent} remove {item_id}"), Vec::new())
             } else {
                 return HttpResponse::json(
@@ -2757,6 +2841,14 @@ fn validate_generic_rest_fields(
     Ok(())
 }
 
+fn is_protected_generic_write_table(table: &str) -> bool {
+    let t = table.trim_matches('/');
+    t == "system/package/update"
+        || t.starts_with("system/package/update/")
+        || t == "system/i2c/m2-power"
+        || t.starts_with("system/i2c/m2-power/")
+}
+
 fn handle_generic_rest<B: SystemBackend>(
     method: &str,
     rest_table: &str,
@@ -2764,6 +2856,16 @@ fn handle_generic_rest<B: SystemBackend>(
     engine: &Arc<Mutex<Engine<B>>>,
     actor: &str,
 ) -> HttpResponse {
+    if method != "GET" && is_protected_generic_write_table(rest_table) {
+        return HttpResponse::json(
+            403,
+            "Forbidden",
+            &json!({
+                "error": 403,
+                "message": "direct generic writes to this protected system table are not permitted"
+            }),
+        );
+    }
     match method {
         "GET" => {
             let (mut rows, live) = {
@@ -2858,6 +2960,14 @@ fn handle_generic_rest<B: SystemBackend>(
             }
         }
         "POST" => {
+            // [HIGH-04] Multi-row user table must never allow singleton POST overwrite.
+            if matches!(rest_table.trim_matches('/'), "user" | "user/group") {
+                return HttpResponse::json(
+                    405,
+                    "Method Not Allowed",
+                    &json!({"error": 405, "message": "singleton POST is not allowed on multi-row user tables; use PUT or PATCH/<id>"}),
+                );
+            }
             // Singleton update on generic table
             let Ok(mut fields) = parse_json_map(body) else {
                 return HttpResponse::json(
@@ -2930,31 +3040,13 @@ fn handle_generic_rest<B: SystemBackend>(
             }
             let id = percent_decode(raw_id);
             let mut guard = engine.lock().expect("engine mutex poisoned");
-            if table == "user"
-                && let Some(new_group) = fields.get("group")
-            {
-                let target_row = guard.backend().list_generic("user").into_iter().find(|r| {
-                    r.get(".id").map(String::as_str) == Some(id.as_str())
-                        || r.get("name").map(String::as_str) == Some(id.as_str())
-                });
-                if let Some(row) = target_row
-                    && row.get("name").map(String::as_str) == Some(actor)
-                    && row.get("group").map(String::as_str) != Some(new_group.as_str())
-                {
-                    return HttpResponse::json(
-                        403,
-                        "Forbidden",
-                        &json!({
-                            "error": 403,
-                            "message": "cannot change group of currently logged-in user"
-                        }),
-                    );
-                }
-            }
-            match guard.set_generic_entry(table, &id, fields) {
+            match guard.set_generic_entry_as(table, &id, fields, actor) {
                 Ok(()) => {
                     sync_routing_if_generic(&guard, table);
                     HttpResponse::json(200, "OK", &json!({"ok": true}))
+                }
+                Err(e) if e.contains("cannot change group of currently logged-in user") => {
+                    HttpResponse::json(403, "Forbidden", &json!({"error": 403, "message": e}))
                 }
                 Err(e) => {
                     HttpResponse::json(400, "Bad Request", &json!({"error": 400, "message": e}))
@@ -3006,6 +3098,42 @@ fn handle_generic_rest<B: SystemBackend>(
     }
 }
 
+fn is_valid_rest_attr_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn is_valid_rest_item_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'"' | b'\'' | b'=' | b';' | b'\\' | b'`')
+        })
+}
+
+fn quote_rest_cli_value(s: &str) -> String {
+    if !s.is_empty()
+        && !s.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'"' | b'\'' | b'\\' | b';')
+        })
+    {
+        s.to_string()
+    } else {
+        format!(
+            "\"{}\"",
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\r', "")
+                .replace('\n', "\\n")
+        )
+    }
+}
+
 fn parse_json_attrs(body: &[u8]) -> Result<Vec<String>, ()> {
     if body.is_empty() {
         return Ok(Vec::new());
@@ -3014,18 +3142,16 @@ fn parse_json_attrs(body: &[u8]) -> Result<Vec<String>, ()> {
     let obj = val.as_object().ok_or(())?;
     let mut args = Vec::new();
     for (k, v) in obj {
+        if !is_valid_rest_attr_key(k) {
+            return Err(());
+        }
         let s = match v {
             JsonValue::String(s) => s.clone(),
             JsonValue::Bool(b) => if *b { "yes" } else { "no" }.into(),
             JsonValue::Number(n) => n.to_string(),
             _ => continue,
         };
-        let quoted = if !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c == '"') {
-            s
-        } else {
-            format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-        };
-        args.push(format!("{k}={quoted}"));
+        args.push(format!("{k}={}", quote_rest_cli_value(&s)));
     }
     Ok(args)
 }
@@ -4737,5 +4863,147 @@ mod tests {
             0,
             "GET must never create firewall address-list entries"
         );
+    }
+
+    #[test]
+    fn rest_security_hardening_policy_generic_injection_and_customer_lockout() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::default()));
+        {
+            let mut g = engine.lock().unwrap();
+            g.execute("/user add name=ops group=write password=opspw", "admin")
+                .unwrap();
+            let groups = g.backend().list_generic("user/group");
+            let users = g.backend().list_generic("user");
+            auth.lock().unwrap().sync_from_tables(&groups, &users);
+        }
+        let mut ops_hdrs = BTreeMap::new();
+        ops_hdrs.insert("authorization".into(), "Basic b3BzOm9wc3B3".into()); // ops:opspw
+        ops_hdrs.insert("x-openros-request".into(), "1".into());
+
+        let mut admin_hdrs = BTreeMap::new();
+        admin_hdrs.insert("authorization".into(), "Basic YWRtaW46".into()); // admin:""
+        admin_hdrs.insert("x-openros-request".into(), "1".into());
+
+        // 1. HIGH-03: trailing-slash Policy::Policy bypass blocked + generic/container & package/update gated
+        for (method, path) in [
+            ("POST", "/rest/routing/bird/custom-config/"),
+            ("POST", "/rest/tool/proxy-lb/raw-config/"),
+            ("POST", "/rest/container/action/"),
+            ("PUT", "/rest/generic/container/list"),
+            ("POST", "/rest/system/package/update/action"),
+        ] {
+            let req = HttpRequest {
+                method: method.into(),
+                path: path.into(),
+                headers: ops_hdrs.clone(),
+                body: b"{}".to_vec(),
+            };
+            let resp = handle_http_request(&req, &engine, &auth);
+            assert_eq!(
+                resp.status, 403,
+                "write-only user must receive 403 on {method} {path}"
+            );
+        }
+
+        // 2. CRIT-02 & HIGH-08: raw writes to protected generic system tables denied even for admin
+        for (method, path) in [
+            ("POST", "/rest/generic/system/package/update"),
+            ("PUT", "/rest/generic/system/package/update"),
+            ("POST", "/rest/generic/system/i2c/m2-power"),
+            ("PUT", "/rest/generic/system/i2c/m2-power"),
+        ] {
+            let req = HttpRequest {
+                method: method.into(),
+                path: path.into(),
+                headers: admin_hdrs.clone(),
+                body: b"{\"download-url\":\"http://evil\"}".to_vec(),
+            };
+            let resp = handle_http_request(&req, &engine, &auth);
+            assert_eq!(
+                resp.status, 403,
+                "direct generic write {method} {path} must be forbidden"
+            );
+        }
+
+        // 3. HIGH-04: singleton POST /rest/generic/user rejected with 405
+        let post_user = HttpRequest {
+            method: "POST".into(),
+            path: "/rest/generic/user".into(),
+            headers: admin_hdrs.clone(),
+            body: b"{\"name\":\"admin\",\"password\":\"plain\"}".to_vec(),
+        };
+        assert_eq!(handle_http_request(&post_user, &engine, &auth).status, 405);
+
+        // 4. HIGH-06: PATCH/DELETE item_id injection and PUT JSON key injection rejected with 400
+        let bad_patch = HttpRequest {
+            method: "PATCH".into(),
+            path: "/rest/ip/address/*1%20comment=pwn".into(),
+            headers: admin_hdrs.clone(),
+            body: b"{\"disabled\":\"no\"}".to_vec(),
+        };
+        assert_eq!(handle_http_request(&bad_patch, &engine, &auth).status, 400);
+
+        let bad_del = HttpRequest {
+            method: "DELETE".into(),
+            path: "/rest/ip/address/*1%20*2".into(),
+            headers: admin_hdrs.clone(),
+            body: Vec::new(),
+        };
+        assert_eq!(handle_http_request(&bad_del, &engine, &auth).status, 400);
+
+        let bad_key = HttpRequest {
+            method: "PUT".into(),
+            path: "/rest/ip/address".into(),
+            headers: admin_hdrs.clone(),
+            body: b"{\"address comment=x\":\"192.0.2.1/24\"}".to_vec(),
+        };
+        assert_eq!(handle_http_request(&bad_key, &engine, &auth).status, 400);
+
+        // 5. MED-10: expanded HTTP GET mutating segments return 405
+        for bad_get in [
+            "/rest/system/i2c/m2-power",
+            "/rest/system/package/downgrade",
+            "/rest/system/package/update/download",
+            "/rest/system/package/update/cancel",
+            "/rest/certificate/sign",
+            "/rest/tool/fetch",
+            "/rest/tool/wol",
+            "/rest/system/sup-output",
+            "/rest/undo",
+            "/rest/redo",
+        ] {
+            let req = HttpRequest {
+                method: "GET".into(),
+                path: bad_get.into(),
+                headers: ops_hdrs.clone(),
+                body: Vec::new(),
+            };
+            assert_eq!(
+                handle_http_request(&req, &engine, &auth).status,
+                405,
+                "GET {bad_get} must return 405"
+            );
+        }
+
+        // 6. MED-07: /userman/api/customer enforces shared per-IP brute-force lockout (429)
+        let mut cust_hdrs = BTreeMap::new();
+        cust_hdrs.insert("x-openros-peer-ip".into(), "198.51.100.42".into());
+        for _ in 0..5 {
+            let req = HttpRequest {
+                method: "POST".into(),
+                path: "/userman/api/customer".into(),
+                headers: cust_hdrs.clone(),
+                body: b"{\"username\":\"nobody\",\"password\":\"wrong\"}".to_vec(),
+            };
+            assert_eq!(handle_http_request(&req, &engine, &auth).status, 401);
+        }
+        let locked_req = HttpRequest {
+            method: "POST".into(),
+            path: "/userman/api/customer".into(),
+            headers: cust_hdrs,
+            body: b"{\"username\":\"nobody\",\"password\":\"wrong\"}".to_vec(),
+        };
+        assert_eq!(handle_http_request(&locked_req, &engine, &auth).status, 429);
     }
 }

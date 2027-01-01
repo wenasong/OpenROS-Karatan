@@ -979,12 +979,154 @@ pub fn build_fcc_unlock_commands(modem: &WwanModem) -> Vec<(String, Vec<String>)
     }
 }
 
+/// Default timeout for external WWAN utilities (`qmicli`, `mbimcli`, `ip`).
+pub const WWAN_CMD_TIMEOUT_SECS: u64 = 15;
+
+/// Validate an APN configuration text field (`apn`, `user`, `password`) against option/delimiter injection.
+pub fn validate_apn_field(label: &str, val: &str) -> Result<(), String> {
+    if val.starts_with('-') {
+        return Err(format!("invalid LTE {label}: cannot start with '-'"));
+    }
+    if val
+        .chars()
+        .any(|c| matches!(c, ',' | '\'' | '"' | '\n' | '\r' | '\0'))
+    {
+        return Err(format!(
+            "invalid LTE {label}: contains disallowed delimiter or control character"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a WWAN control device path (`/dev/cdc-wdm<N>` or `/dev/wwan<N>(mbim|qmi)<M>`).
+pub fn validate_control_port(ctrl: &str) -> Result<(), String> {
+    let Some(name) = ctrl.strip_prefix("/dev/") else {
+        return Err(format!(
+            "invalid WWAN control port '{ctrl}' (must be under /dev/)"
+        ));
+    };
+    if let Some(rest) = name.strip_prefix("cdc-wdm")
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Ok(());
+    }
+    if let Some(rest) = name.strip_prefix("wwan") {
+        let digits1: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let after1 = &rest[digits1.len()..];
+        let after_kind = after1
+            .strip_prefix("mbim")
+            .or_else(|| after1.strip_prefix("qmi"));
+        if !digits1.is_empty()
+            && let Some(digits2) = after_kind
+            && !digits2.is_empty()
+            && digits2.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "invalid WWAN control port '{ctrl}' (expected /dev/cdc-wdm<N> or /dev/wwan<N>(mbim|qmi)<M>)"
+    ))
+}
+
+/// Validate a Linux network interface name (`1..=15` ASCII alnum/`_`/`.`/`-`, never starting with `-` or containing `..`).
+pub fn validate_netdev_name(nd: &str) -> Result<(), String> {
+    if nd.is_empty()
+        || nd.len() > 15
+        || nd.starts_with('-')
+        || nd == "."
+        || nd == ".."
+        || nd.contains("..")
+        || !nd
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return Err(format!("invalid WWAN network interface name '{nd}'"));
+    }
+    Ok(())
+}
+
+/// Redact any occurrence of a non-empty secret string from diagnostic output.
+pub fn redact_secret_from_text(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "********")
+    }
+}
+
+/// Execute an external command with a strict wall-clock timeout to prevent wedged modems from
+/// blocking callers or holding global daemon locks indefinitely.
+pub fn run_command_with_timeout(
+    prog: &str,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, std::io::Error> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(st) => break st,
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("command '{prog}' timed out after {}s", timeout.as_secs()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    };
+
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Execute the FCC unlock sequence for a modem using `qmicli` (returns a structured report or error).
 pub fn fcc_unlock_modem(modem: &WwanModem) -> Result<FccUnlockReport, String> {
     let ctrl = modem
         .control_port
         .clone()
         .unwrap_or_else(|| "/dev/cdc-wdm0".into());
+    validate_control_port(&ctrl)?;
 
     if modem.qdl_mode {
         return Err(format!(
@@ -1009,11 +1151,12 @@ pub fn fcc_unlock_modem(modem: &WwanModem) -> Result<FccUnlockReport, String> {
     let mut commands_run = Vec::new();
     let mut outputs = Vec::new();
     let mut unlocked = false;
+    let timeout = std::time::Duration::from_secs(WWAN_CMD_TIMEOUT_SECS);
 
     for (prog, args) in cmds {
         let rendered = format!("{prog} {}", args.join(" "));
         commands_run.push(rendered.clone());
-        match Command::new(&prog).args(&args).output() {
+        match run_command_with_timeout(&prog, &args, timeout) {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1074,14 +1217,23 @@ fn parse_first_i32_after(text: &str, marker: &str) -> Option<i32> {
 pub fn query_modem_status(modem: &WwanModem) -> WwanStatus {
     let mut link_up = false;
     let mut ipv4_address = None;
+    let timeout = std::time::Duration::from_secs(WWAN_CMD_TIMEOUT_SECS);
 
-    if let Some(ref nd) = modem.netdev {
+    if let Some(ref nd) = modem.netdev
+        && validate_netdev_name(nd).is_ok()
+    {
         if let Ok(oper) = fs::read_to_string(format!("/sys/class/net/{nd}/operstate")) {
             link_up = oper.trim().eq_ignore_ascii_case("up");
         }
-        if let Ok(out) = Command::new("ip")
-            .args(["-4", "-o", "addr", "show", "dev", nd])
-            .output()
+        let ip_args = vec![
+            "-4".into(),
+            "-o".into(),
+            "addr".into(),
+            "show".into(),
+            "dev".into(),
+            nd.clone(),
+        ];
+        if let Ok(out) = run_command_with_timeout("ip", &ip_args, timeout)
             && out.status.success()
         {
             let txt = String::from_utf8_lossy(&out.stdout);
@@ -1111,12 +1263,18 @@ pub fn query_modem_status(modem: &WwanModem) -> WwanStatus {
     let mut sinr_db = None;
     let mut details = Vec::new();
 
-    if let Some(ref ctrl) = modem.control_port {
+    if let Some(ref ctrl) = modem.control_port
+        && validate_control_port(ctrl).is_ok()
+    {
         let use_mbim = ctrl.contains("mbim") || modem.driver.contains("mbim");
         if use_mbim {
-            if let Ok(out) = Command::new("mbimcli")
-                .args(["-d", ctrl, "-p", "--query-registration-state"])
-                .output()
+            let mbim_args = vec![
+                "-d".into(),
+                ctrl.clone(),
+                "-p".into(),
+                "--query-registration-state".into(),
+            ];
+            if let Ok(out) = run_command_with_timeout("mbimcli", &mbim_args, timeout)
                 && out.status.success()
             {
                 let txt = String::from_utf8_lossy(&out.stdout).to_string();
@@ -1140,18 +1298,23 @@ pub fn query_modem_status(modem: &WwanModem) -> WwanStatus {
                 }
                 details.push(txt.trim().to_string());
             }
-        } else if let Ok(out) = Command::new("qmicli")
-            .args(["-d", ctrl, "--nas-get-signal-strength"])
-            .output()
-            && out.status.success()
-        {
-            let txt = String::from_utf8_lossy(&out.stdout).to_string();
-            rssi_dbm = parse_first_i32_after(&txt, "RSSI:");
-            rsrp_dbm = parse_first_i32_after(&txt, "RSRP:");
-            if let Some(sinr) = parse_first_i32_after(&txt, "SINR") {
-                sinr_db = Some(format!("{sinr} dB"));
+        } else {
+            let qmi_args = vec![
+                "-d".into(),
+                ctrl.clone(),
+                "--nas-get-signal-strength".into(),
+            ];
+            if let Ok(out) = run_command_with_timeout("qmicli", &qmi_args, timeout)
+                && out.status.success()
+            {
+                let txt = String::from_utf8_lossy(&out.stdout).to_string();
+                rssi_dbm = parse_first_i32_after(&txt, "RSSI:");
+                rsrp_dbm = parse_first_i32_after(&txt, "RSRP:");
+                if let Some(sinr) = parse_first_i32_after(&txt, "SINR") {
+                    sinr_db = Some(format!("{sinr} dB"));
+                }
+                details.push(txt.trim().to_string());
             }
-            details.push(txt.trim().to_string());
         }
     }
 
@@ -1183,6 +1346,26 @@ pub fn connect_modem(modem: &WwanModem, apn: &LteApnConfig) -> Result<String, St
             modem.model, modem.bus_id
         )
     })?;
+    validate_control_port(ctrl)?;
+    if let Some(ref nd) = modem.netdev {
+        validate_netdev_name(nd)?;
+    }
+
+    validate_apn_field("apn", &apn.apn)?;
+    validate_apn_field("user", &apn.user)?;
+    validate_apn_field("password", &apn.password)?;
+    if !apn.ip_type.is_empty() && !matches!(apn.ip_type.as_str(), "ipv4" | "ipv6" | "ipv4v6") {
+        return Err(format!(
+            "invalid LTE ip-type '{}' (expected ipv4, ipv6, or ipv4v6)",
+            apn.ip_type
+        ));
+    }
+    if !apn.auth.is_empty() && !matches!(apn.auth.as_str(), "none" | "pap" | "chap") {
+        return Err(format!(
+            "invalid LTE auth '{}' (expected none, pap, or chap)",
+            apn.auth
+        ));
+    }
 
     let use_mbim = ctrl.contains("mbim") || modem.driver.contains("mbim");
     let (prog, args): (&str, Vec<String>) = if use_mbim {
@@ -1210,13 +1393,14 @@ pub fn connect_modem(modem: &WwanModem, apn: &LteApnConfig) -> Result<String, St
         )
     } else {
         let mut start_spec = format!("apn='{}'", apn.apn);
-        if !apn.ip_type.is_empty() {
-            let ip_type = match apn.ip_type.as_str() {
-                "ipv4" => "4",
-                "ipv6" => "6",
-                _ => "4",
-            };
-            start_spec.push_str(&format!(",ip-type={ip_type}"));
+        match apn.ip_type.as_str() {
+            "ipv4" => start_spec.push_str(",ip-type=4"),
+            "ipv6" => start_spec.push_str(",ip-type=6"),
+            // Omit ip-type for ipv4v6 / empty so QMI WDS negotiates dual-stack rather than forcing IPv4-only
+            _ => {}
+        }
+        if !apn.auth.is_empty() && apn.auth != "none" {
+            start_spec.push_str(&format!(",auth={}", apn.auth));
         }
         if !apn.user.is_empty() {
             start_spec.push_str(&format!(",username='{}'", apn.user));
@@ -1236,24 +1420,34 @@ pub fn connect_modem(modem: &WwanModem, apn: &LteApnConfig) -> Result<String, St
         )
     };
 
-    let out = Command::new(prog).args(&args).output().map_err(|e| {
+    let timeout = std::time::Duration::from_secs(WWAN_CMD_TIMEOUT_SECS);
+    let out = run_command_with_timeout(prog, &args, timeout).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("required WWAN utility '{prog}' not found on system")
         } else {
-            format!("failed to invoke {prog}: {e}")
+            redact_secret_from_text(&format!("failed to invoke {prog}: {e}"), &apn.password)
         }
     })?;
 
     if let Some(ref nd) = modem.netdev {
-        let _ = Command::new("ip")
-            .args(["link", "set", "dev", nd, "up"])
-            .output();
+        let ip_args = vec![
+            "link".into(),
+            "set".into(),
+            "dev".into(),
+            nd.clone(),
+            "up".into(),
+        ];
+        let _ = run_command_with_timeout("ip", &ip_args, timeout);
     }
 
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(redact_secret_from_text(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            &apn.password,
+        ))
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err =
+            redact_secret_from_text(String::from_utf8_lossy(&out.stderr).trim(), &apn.password);
         Err(format!("{prog} connect failed on {ctrl}: {err}"))
     }
 }
@@ -1261,17 +1455,33 @@ pub fn connect_modem(modem: &WwanModem, apn: &LteApnConfig) -> Result<String, St
 /// Tear down an active cellular data session on `modem` via `mbimcli` / `qmicli` and bring netdev down.
 pub fn disconnect_modem(modem: &WwanModem) -> Result<String, String> {
     let mut notes = Vec::new();
+    let timeout = std::time::Duration::from_secs(WWAN_CMD_TIMEOUT_SECS);
+
     if let Some(ref ctrl) = modem.control_port {
+        validate_control_port(ctrl)?;
         let use_mbim = ctrl.contains("mbim") || modem.driver.contains("mbim");
-        let (prog, args): (&str, Vec<&str>) = if use_mbim {
-            ("mbimcli", vec!["-d", ctrl, "-p", "--disconnect"])
+        let (prog, args): (&str, Vec<String>) = if use_mbim {
+            (
+                "mbimcli",
+                vec![
+                    "-d".into(),
+                    ctrl.clone(),
+                    "-p".into(),
+                    "--disconnect".into(),
+                ],
+            )
         } else {
             (
                 "qmicli",
-                vec!["-d", ctrl, "-p", "--wds-stop-network=disable-autoconnect"],
+                vec![
+                    "-d".into(),
+                    ctrl.clone(),
+                    "-p".into(),
+                    "--wds-stop-network=disable-autoconnect".into(),
+                ],
             )
         };
-        match Command::new(prog).args(&args).output() {
+        match run_command_with_timeout(prog, &args, timeout) {
             Ok(out) if out.status.success() => {
                 notes.push(format!("{prog} disconnected {ctrl}"));
             }
@@ -1291,9 +1501,15 @@ pub fn disconnect_modem(modem: &WwanModem) -> Result<String, String> {
     }
 
     if let Some(ref nd) = modem.netdev {
-        let _ = Command::new("ip")
-            .args(["link", "set", "dev", nd, "down"])
-            .output();
+        validate_netdev_name(nd)?;
+        let ip_args = vec![
+            "link".into(),
+            "set".into(),
+            "dev".into(),
+            nd.clone(),
+            "down".into(),
+        ];
+        let _ = run_command_with_timeout("ip", &ip_args, timeout);
         notes.push(format!("link {nd} set down"));
     }
 
@@ -1446,5 +1662,47 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_wwan_apn_fields_ports_netdevs_and_redacts_secrets() {
+        // APN field injection blocked
+        assert!(validate_apn_field("apn", "internet").is_ok());
+        assert!(validate_apn_field("apn", "-flag").is_err());
+        assert!(validate_apn_field("apn", "internet,auth=pap").is_err());
+        assert!(validate_apn_field("user", "alice'bob").is_err());
+        assert!(validate_apn_field("password", "p\"w").is_err());
+        assert!(validate_apn_field("password", "pw\nnext").is_err());
+
+        // Control port allowlist
+        assert!(validate_control_port("/dev/cdc-wdm0").is_ok());
+        assert!(validate_control_port("/dev/wwan0mbim0").is_ok());
+        assert!(validate_control_port("/dev/wwan1qmi0").is_ok());
+        assert!(validate_control_port("/etc/passwd").is_err());
+        assert!(validate_control_port("/dev/../etc/shadow").is_err());
+        assert!(validate_control_port("-d").is_err());
+        assert!(validate_control_port("/dev/cdc-wdm0;id").is_err());
+
+        // Netdev validation
+        assert!(validate_netdev_name("wwan0").is_ok());
+        assert!(validate_netdev_name("wwp0s20f0u3").is_ok());
+        assert!(validate_netdev_name("rmnet_mhi0").is_ok());
+        assert!(validate_netdev_name("-eth0").is_err());
+        assert!(validate_netdev_name("../lo").is_err());
+        assert!(validate_netdev_name("waytoolonginterface").is_err());
+
+        // Secret redaction
+        let redacted = redact_secret_from_text("err password=SuperSecret123!", "SuperSecret123!");
+        assert!(!redacted.contains("SuperSecret123!"));
+        assert!(redacted.contains("********"));
+
+        // Timeout enforcement kills slow subprocesses cleanly
+        let err = run_command_with_timeout(
+            "sleep",
+            &["5".into()],
+            std::time::Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 }

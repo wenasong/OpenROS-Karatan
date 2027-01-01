@@ -234,6 +234,10 @@ static int set_nonblock(int fd) {
 /* ---- Subcommand 1: VRRP (IP proto 112, multicast 224.0.0.18) ---- */
 
 static int cmd_vrrp(const char *iface) {
+    size_t iface_len = strlen(iface);
+    if (iface_len == 0 || iface_len >= IFNAMSIZ) {
+        return 2;
+    }
     unsigned int ifidx = if_nametoindex(iface);
     if (ifidx == 0) {
         return 3;
@@ -244,7 +248,10 @@ static int cmd_vrrp(const char *iface) {
         return 4;
     }
 
-    (void)setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, iface, (socklen_t)(strlen(iface) + 1));
+    if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, iface, (socklen_t)(iface_len + 1)) < 0) {
+        close(sock);
+        return 5;
+    }
 
     struct in_addr mcast_addr;
     memset(&mcast_addr, 0, sizeof(mcast_addr));
@@ -292,6 +299,10 @@ static int cmd_vrrp(const char *iface) {
             if (errno == EINTR) {
                 continue;
             }
+            break;
+        }
+
+        if ((pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
             break;
         }
 
@@ -417,6 +428,10 @@ static int cmd_l2(const char *iface, const char *et_hex, const char *mcast_str) 
             if (errno == EINTR) {
                 continue;
             }
+            break;
+        }
+
+        if ((pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
             break;
         }
 
@@ -651,6 +666,11 @@ static int cmd_eoip(
             break;
         }
 
+        if ((pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0
+            || (pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            break;
+        }
+
         if ((pfds[0].revents & POLLIN) != 0) {
             ssize_t n = read(tun_fd, tap_buf, sizeof(tap_buf));
             if (n >= 14) {
@@ -670,9 +690,10 @@ static int cmd_eoip(
 
         if ((pfds[1].revents & POLLIN) != 0) {
             struct sockaddr_in from;
+            memset(&from, 0, sizeof(from));
             socklen_t fromlen = sizeof(from);
             ssize_t n = recvfrom(raw_fd, rx_buf, sizeof(rx_buf), 0, (struct sockaddr *)&from, &fromlen);
-            if (n > 28 && from.sin_addr.s_addr == remote_ip.s_addr) {
+            if (n > 28 && fromlen >= (socklen_t)sizeof(from) && from.sin_addr.s_addr == remote_ip.s_addr) {
                 size_t eth_len = 0;
                 const uint8_t *eth = eoip_decap_v4(rx_buf, (size_t)n, tunnel_id, &eth_len);
                 if (eth != NULL && eth_len >= 14u) {
@@ -692,6 +713,9 @@ static int cmd_eoip(
 
 static int cmd_bench_eoip(uint64_t count) {
     uint8_t eth_in[64];
+    if (count > UINT64_MAX / (uint64_t)sizeof(eth_in)) {
+        return 2;
+    }
     for (size_t i = 0; i < sizeof(eth_in); i++) {
         eth_in[i] = (uint8_t)(i * 7u + 3u);
     }

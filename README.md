@@ -435,7 +435,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
 <table>
   <tr>
     <td align="center" width="25%">
-      <a href="https://idve.cloud" target="_blank">
+      <a href="https://idve.cloud" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/idve.png" alt="IDVE Cloud" height="60" />
       </a>
       <br />
@@ -443,7 +443,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://idve.cloud">idve.cloud</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://idbsd.com" target="_blank">
+      <a href="https://idbsd.com" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/indobsd.png" alt="IndoBSD" height="60" />
       </a>
       <br />
@@ -451,7 +451,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://idbsd.com">idbsd.com</a> &middot; <a href="https://indobsd.id">indobsd.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://nocs-system.com" target="_blank">
+      <a href="https://nocs-system.com" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/noc-system.png" alt="NOCS System" height="72" />
       </a>
       <br />
@@ -467,7 +467,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
   </tr>
   <tr>
     <td align="center" width="25%">
-      <a href="https://leleradius.com/" target="_blank">
+      <a href="https://leleradius.com/" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/leleradius.png" alt="LeleRadius" height="50" />
       </a>
       <br />
@@ -475,7 +475,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://leleradius.com/">leleradius.com</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://netadmin.jasafix.com/" target="_blank">
+      <a href="https://netadmin.jasafix.com/" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/netadmin-jasafix.png" alt="NetAdmin by JasaFix" height="60" />
       </a>
       <br />
@@ -483,7 +483,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://netadmin.jasafix.com/">netadmin.jasafix.com</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://maxcloud.id" target="_blank">
+      <a href="https://maxcloud.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/maxcloud.png" alt="Maxcloud" height="44" />
       </a>
       <br />
@@ -491,7 +491,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://maxcloud.id">maxcloud.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://gugik.id" target="_blank">
+      <a href="https://gugik.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/gugik.png" alt="Gugik" height="44" />
       </a>
       <br />
@@ -501,7 +501,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
   </tr>
   <tr>
     <td align="center" width="25%">
-      <a href="https://kasuari.net" target="_blank">
+      <a href="https://kasuari.net" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/kasuari.png" alt="Kasuari Network" height="54" />
       </a>
       <br />
@@ -509,7 +509,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://kasuari.net">kasuari.net</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://pulgam.biz.id" target="_blank">
+      <a href="https://pulgam.biz.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/pulgam.png" alt="Pulgam" height="60" />
       </a>
       <br />
@@ -517,7 +517,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://pulgam.biz.id">pulgam.biz.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://datavia.id" target="_blank">
+      <a href="https://datavia.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/datavia.png" alt="Datavia" height="60" />
       </a>
       <br />
@@ -525,7 +525,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://datavia.id">datavia.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://onebilling.cloud" target="_blank">
+      <a href="https://onebilling.cloud" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/onebilling.png" alt="OneBilling" height="60" />
       </a>
       <br />
@@ -535,7 +535,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
   </tr>
   <tr>
     <td align="center" width="25%">
-      <a href="https://portal.uwais.net.id" target="_blank">
+      <a href="https://portal.uwais.net.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/uwais.png" alt="Uwais SuperApps" height="60" />
       </a>
       <br />
@@ -543,7 +543,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://portal.uwais.net.id">portal.uwais.net.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://mikhmon.link" target="_blank">
+      <a href="https://mikhmon.link" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/mikhmon.png" alt="Mikhmon Online" height="60" />
       </a>
       <br />
@@ -551,7 +551,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://mikhmon.link">mikhmon.link</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://gesitnet.id" target="_blank">
+      <a href="https://gesitnet.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/gesitnet.png" alt="GeSITNET" height="60" />
       </a>
       <br />
@@ -559,7 +559,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://gesitnet.id">gesitnet.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://zetset.id" target="_blank">
+      <a href="https://zetset.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/zetset.png" alt="Zetset" height="60" />
       </a>
       <br />
@@ -569,7 +569,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
   </tr>
   <tr>
     <td align="center" width="25%">
-      <a href="https://boxphone.io" target="_blank">
+      <a href="https://boxphone.io" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/boxphone.png" alt="BoxPhone" height="60" />
       </a>
       <br />
@@ -577,7 +577,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://boxphone.io">boxphone.io</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://sumopod.com" target="_blank">
+      <a href="https://sumopod.com" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/sumopod.png" alt="SumoPod" height="60" />
       </a>
       <br />
@@ -585,7 +585,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://sumopod.com">sumopod.com</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://maintek.net.id" target="_blank">
+      <a href="https://maintek.net.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/maintek.png" alt="MAJUIN - PT Maintek Juara Intisolusi" height="60" />
       </a>
       <br />
@@ -593,7 +593,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://maintek.net.id">maintek.net.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://hosmon.net" target="_blank">
+      <a href="https://hosmon.net" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/hosmon.png" alt="HOSMON.NET" height="60" />
       </a>
       <br />
@@ -603,7 +603,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
   </tr>
   <tr>
     <td align="center" width="25%">
-      <a href="https://www.kencengsolusindo.co.id" target="_blank">
+      <a href="https://www.kencengsolusindo.co.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/kencengsolusindo.png" alt="Kenceng Solusindo" height="60" />
       </a>
       <br />
@@ -611,7 +611,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://www.kencengsolusindo.co.id">kencengsolusindo.co.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://winartha.net.id" target="_blank">
+      <a href="https://winartha.net.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/winartha.png" alt="WinArtha" height="60" />
       </a>
       <br />
@@ -619,7 +619,7 @@ Thank you to our sponsors for supporting the development of **OpenROS-Rust**:
       <a href="https://winartha.net.id">winartha.net.id</a>
     </td>
     <td align="center" width="25%">
-      <a href="https://cloudolt.id" target="_blank">
+      <a href="https://cloudolt.id" target="_blank" rel="noopener noreferrer">
         <img src="sponsor/cloudolt.png" alt="CloudOLT" height="60" />
       </a>
       <br />

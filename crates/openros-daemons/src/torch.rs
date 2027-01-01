@@ -423,6 +423,9 @@ fn packet_matches_filter(pkt: &ParsedPacket, f: &TorchFilter) -> bool {
     true
 }
 
+/// Maximum concurrent tracked flows in [`TorchAggregator`] to prevent OOM on low-RAM routers.
+pub const MAX_TORCH_FLOWS: usize = 4_096;
+
 pub struct TorchAggregator {
     filter: TorchFilter,
     timeout: Duration,
@@ -506,6 +509,21 @@ impl TorchAggregator {
         } else {
             fwd_key
         };
+
+        if !self.flows.contains_key(&use_key) && self.flows.len() >= MAX_TORCH_FLOWS {
+            // Evict expired flows first; if still full, evict the stalest flow to bound RAM.
+            self.flows
+                .retain(|_, e| now.duration_since(e.last_seen) <= self.timeout);
+            if self.flows.len() >= MAX_TORCH_FLOWS
+                && let Some(oldest_key) = self
+                    .flows
+                    .iter()
+                    .min_by_key(|(_, e)| e.last_seen)
+                    .map(|(k, _)| k.clone())
+            {
+                self.flows.remove(&oldest_key);
+            }
+        }
 
         let entry = self.flows.entry(use_key).or_insert_with(|| {
             let id = self.next_id;
@@ -729,6 +747,10 @@ impl LiveTorchHandle {
     ) -> Result<Self, String> {
         if interface.is_empty()
             || interface.len() > 32
+            || interface.starts_with('-')
+            || interface == "."
+            || interface == ".."
+            || interface.contains("..")
             || !interface
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -1300,5 +1322,51 @@ mod tests {
             "expected at least one aggregated flow from openros-torch-cap --self-test"
         );
         assert!(snap.total_rx_pps + snap.total_tx_pps >= 64);
+    }
+
+    #[test]
+    fn torch_caps_flows_at_max_and_rejects_flag_or_traversal_interface() {
+        // Reject leading '-' flags and '..' path traversal
+        assert!(
+            LiveTorchHandle::start(
+                "--self-test".into(),
+                TorchFilter::show_all(),
+                Duration::from_secs(3),
+            )
+            .is_err()
+        );
+        assert!(
+            LiveTorchHandle::start(
+                "../eth0".into(),
+                TorchFilter::show_all(),
+                Duration::from_secs(3),
+            )
+            .is_err()
+        );
+
+        // Flow cap prevents unbounded OOM under distinct spoofed flows
+        let mut agg = TorchAggregator::new(TorchFilter::show_all(), Duration::from_secs(60));
+        let base = Instant::now();
+        for i in 0..(MAX_TORCH_FLOWS + 128) {
+            let pkt = ParsedPacket {
+                eth_proto: 0x0800,
+                ip_proto: Some(6),
+                src_ip: Some(IpAddr::V4(std::net::Ipv4Addr::new(
+                    10,
+                    ((i >> 16) & 0xFF) as u8,
+                    ((i >> 8) & 0xFF) as u8,
+                    (i & 0xFF) as u8,
+                ))),
+                dst_ip: Some(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 88, 1))),
+                src_port: Some(40000),
+                dst_port: Some(443),
+                vlan_id: None,
+                dscp: None,
+                wire_len: 64,
+                is_tx: false,
+            };
+            agg.ingest(&pkt, base + Duration::from_micros(i as u64));
+        }
+        assert!(agg.flows.len() <= MAX_TORCH_FLOWS);
     }
 }

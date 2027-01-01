@@ -14578,6 +14578,7 @@ fn encode_traffic_monitor_obj(
 }
 
 pub(crate) fn handle_traffic_monitor<B: SystemBackend>(
+    session: &SessionState,
     msg: &M2Message,
     cmd: u32,
     engine: &Arc<Mutex<Engine<B>>>,
@@ -14630,6 +14631,9 @@ pub(crate) fn handle_traffic_monitor<B: SystemBackend>(
             let rows = g.backend().list_generic(TABLE);
 
             let mut fields = std::collections::BTreeMap::new();
+            // [CRIT-01] Always stamp the authenticated WinBox session user as `owner` so a
+            // `write`-only actor can never hijack an `admin`-owned traffic-monitor via STD_SET.
+            fields.insert("owner".into(), session.username.clone());
             if let Some(n) = msg.get_text(STD_NAME) {
                 fields.insert("name".into(), n);
             } else if cmd == STD_ADD {

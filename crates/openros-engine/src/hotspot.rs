@@ -406,9 +406,10 @@ pub fn authenticate_guest(
                     .find(|r| r.get("address").map(String::as_str) == Some("127.0.0.1"))
             })
             .and_then(|r| r.get("shared-secret"))
-            .map(String::as_str)
-            .unwrap_or("openros-radius-secret");
-        crate::user_manager::test_radius_auth(username, password, "127.0.0.1", port, secret)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(crate::user_manager::local_radius_secret);
+        crate::user_manager::test_radius_auth(username, password, "127.0.0.1", port, &secret)
             .map_err(|_| "RADIUS authentication rejected".to_string())?;
         return Ok((server_name, "http-pap".into(), true));
     }

@@ -6,6 +6,8 @@
   <title>Dokumentasi — OpenROS-Karatan (v0.8.11)</title>
   <meta name="description" content="Dokumentasi lengkap OpenROS-Karatan (fork OpenROS-Rust v0.8.11): Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), Lenovo M90n-1 IoT, WebFig, WinBox 4, dan REST API." />
   <meta name="theme-color" content="#15100E" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; base-uri 'self'; object-src 'none';" />
 
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Dokumentasi — OpenROS-Karatan (v0.8.11)" />
@@ -377,7 +379,7 @@
         <a href="index.html">Beranda</a>
         <a href="docs.html" class="active">Dokumentasi</a>
         <a href="index.html#rilis">Rilis</a>
-        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/wenasong/OpenROS-Karatan" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
@@ -439,7 +441,7 @@
       <section id="pengenalan">
         <h1>Dokumentasi OpenROS-Karatan</h1>
         <p>
-          <strong>OpenROS-Karatan</strong> adalah fork berfokus hardware dari <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener"><strong>OpenROS-Rust</strong></a> (sinkron ke upstream <strong>v0.8.11</strong> — yang menggabungkan PR #28 FTLC/I2C/WWAN/M90n-1 ke upstream, penomoran build fork <code>0.8.11-WO-next-20261229</code>) yang ditulis dengan Rust (<code>#![forbid(unsafe_code)]</code>) di atas kernel <strong>Linux <code>next-20261229</code> (<code>7.4.0-next-20261229</code>)</strong>. Seluruh layanan manajemen, engine konfigurasi, dan protokol dikemas dalam satu biner statis multi-call (<code>openrosd</code>) plus 4 helper statis <strong>FTLC 0.5.10</strong> dengan konfigurasi persisten di partisi <code>/rw</code>.
+          <strong>OpenROS-Karatan</strong> adalah fork berfokus hardware dari <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener noreferrer"><strong>OpenROS-Rust</strong></a> (sinkron ke upstream <strong>v0.8.11</strong> — yang menggabungkan PR #28 FTLC/I2C/WWAN/M90n-1 ke upstream, penomoran build fork <code>0.8.11-WO-next-20261229</code>) yang ditulis dengan Rust (<code>#![forbid(unsafe_code)]</code>) di atas kernel <strong>Linux <code>next-20261229</code> (<code>7.4.0-next-20261229</code>)</strong>. Seluruh layanan manajemen, engine konfigurasi, dan protokol dikemas dalam satu biner statis multi-call (<code>openrosd</code>) plus 4 helper statis <strong>FTLC 0.5.10</strong> dengan konfigurasi persisten di partisi <code>/rw</code>.
         </p>
 
         <h3>Spesifikasi Minimum</h3>
@@ -477,7 +479,7 @@
       <section id="instalasi">
         <h2>Instalasi ISO &amp; Disk (BIOS / UEFI)</h2>
         <p>
-          Unduh file ISO dari halaman <a href="https://github.com/wenasong/OpenROS-Karatan/releases/latest" target="_blank" rel="noopener">OpenROS-Karatan Releases</a> (atau upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener">OpenROS-Rust Releases</a>), misalnya <code>openros-rust-0.8.11-WO-next-20261229-x86_64.iso</code> atau <code>openros-karatan-m90n-iot-0.8.11-WO-next-20261229-x86_64.iso</code> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
+          Unduh file ISO dari halaman <a href="https://github.com/wenasong/OpenROS-Karatan/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Karatan Releases</a> (atau upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Rust Releases</a>), misalnya <code>openros-rust-0.8.11-WO-next-20261229-x86_64.iso</code> atau <code>openros-karatan-m90n-iot-0.8.11-WO-next-20261229-x86_64.iso</code> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
           OpenROS-Karatan mendukung boot <strong>Legacy BIOS (ISOLINUX)</strong> maupun <strong>UEFI (GRUB2)</strong>.
         </p>
 
@@ -962,7 +964,7 @@
       <section id="ftlc-helpers">
         <h2>FTLC 0.5.10 Default Native Helpers &amp; Verified Benchmarks</h2>
         <p>
-          Karena seluruh 18 crate Rust menegakkan <code>#![forbid(unsafe_code)]</code>, keempat helper <em>kernel-boundary</em> C23 di <code>native/</code> (<code>openros-romon-tx</code> + mode pipa persisten <code>--stream</code>, <code>openros-romon-rx</code>, <code>openros-torch-cap</code> sebagai backend default <code>/tool/torch</code> dengan fallback <code>tcpdump</code>, dan <code>openros-rawio</code> untuk VRRP/L2/EoIP) dikompilasi secara <strong>default menggunakan <a href="https://github.com/rysana-os/ftlc" target="_blank" rel="noopener">FTLC 0.5.10</a></strong> menjadi ELF statis x86-64 tanpa dependensi <code>.so</code> (fallback otomatis: <code>OPENROS_CC</code> → <code>ftlc</code> → <code>musl-gcc</code> → <code>gcc</code> → <code>clang</code>).
+          Karena seluruh 18 crate Rust menegakkan <code>#![forbid(unsafe_code)]</code>, keempat helper <em>kernel-boundary</em> C23 di <code>native/</code> (<code>openros-romon-tx</code> + mode pipa persisten <code>--stream</code>, <code>openros-romon-rx</code>, <code>openros-torch-cap</code> sebagai backend default <code>/tool/torch</code> dengan fallback <code>tcpdump</code>, dan <code>openros-rawio</code> untuk VRRP/L2/EoIP) dikompilasi secara <strong>default menggunakan <a href="https://github.com/rysana-os/ftlc" target="_blank" rel="noopener noreferrer">FTLC 0.5.10</a></strong> menjadi ELF statis x86-64 tanpa dependensi <code>.so</code> (fallback otomatis: <code>OPENROS_CC</code> → <code>ftlc</code> → <code>musl-gcc</code> → <code>gcc</code> → <code>clang</code>).
         </p>
         <p>
           Pengukuran terverifikasi via <code>bash native/bench-ftlc.sh</code> (<code>build/ftlc-bench.json</code>, <code>2026-12-31T17:57:55Z</code>) pada <code>Intel(R) Xeon(R) CPU @ 2.30GHz</code> (4 core), <code>Ubuntu 24.04.5 LTS</code> (<code>Linux 6.18.65 x86_64</code>), <code>ftlc 0.5.10</code> vs <code>gcc 13.3.0</code> vs <code>clang 18.1.3</code>:

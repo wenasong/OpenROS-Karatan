@@ -437,11 +437,26 @@ pub(crate) fn peer_matches_allow_cidr(peer_ip: &str, allow_list: &str) -> bool {
     false
 }
 
+/// Constant-time byte-slice equality (mitigates timing leaks on subscriber password comparison).
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let max_len = ab.len().max(bb.len());
+    let mut diff: u8 = if ab.len() == bb.len() { 0 } else { 1 };
+    for i in 0..max_len {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= std::hint::black_box(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// Handle RouterOS-style MRTG `/graphs`, `/graph`, `/mrtg` and `/userman`, `/um` web routes.
 pub(crate) fn handle_web_portals<B: SystemBackend>(
     req: &HttpRequest,
     path_only: &str,
     engine: &Arc<Mutex<Engine<B>>>,
+    auth: &Arc<Mutex<openros_auth::AuthStore>>,
 ) -> Option<HttpResponse> {
     if req.method == "GET"
         && (matches!(
@@ -736,6 +751,21 @@ pub(crate) fn handle_web_portals<B: SystemBackend>(
     }
 
     if req.method == "POST" && path_only == "/userman/api/customer" {
+        let peer_ip = req
+            .headers
+            .get("x-openros-peer-ip")
+            .map(String::as_str)
+            .unwrap_or("");
+        {
+            let guard = auth.lock().expect("auth mutex poisoned");
+            if let Some(rem) = guard.is_ip_locked(peer_ip) {
+                return Some(HttpResponse::json(
+                    429,
+                    "Too Many Requests",
+                    &json!({"error": format!("Terlalu banyak percobaan gagal; coba lagi dalam {rem} detik")}),
+                ));
+            }
+        }
         let Ok(val) = serde_json::from_slice::<JsonValue>(&req.body) else {
             return Some(HttpResponse::json(
                 400,
@@ -753,15 +783,21 @@ pub(crate) fn handle_web_portals<B: SystemBackend>(
         let users = g.backend().list_generic("user-manager/user");
         let Some(found) = users.iter().find(|r| {
             r.get("name").map(String::as_str) == Some(u)
-                && r.get("password").map(String::as_str).unwrap_or("") == p
                 && r.get("disabled").map(String::as_str) != Some("yes")
+                && ct_eq_str(r.get("password").map(String::as_str).unwrap_or(""), p)
         }) else {
+            auth.lock()
+                .expect("auth mutex poisoned")
+                .record_login_failure(peer_ip);
             return Some(HttpResponse::json(
                 401,
                 "Unauthorized",
                 &json!({"error": "Username atau password User Manager salah / dinonaktifkan"}),
             ));
         };
+        auth.lock()
+            .expect("auth mutex poisoned")
+            .record_login_success(peer_ip);
         let profiles = g.backend().list_generic("user-manager/user-profile");
         let active_prof = found
             .get("profile")

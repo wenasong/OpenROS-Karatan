@@ -219,25 +219,65 @@ if [ -n "$DATA_DEV" ]; then
             log_upgrade "ERROR: failed to create staging dir for ${PFILE}"
             continue
         }
+        # Inspect archive BEFORE extracting under PID 1: allow only regular flat files (no symlinks/hardlinks/../leading /)
+        TAR_LIST="$(tar -tvf "$pkg" 2>/dev/null || true)"
+        if [ -z "$TAR_LIST" ] || ! printf '%s\n' "$TAR_LIST" | awk '
+            BEGIN { bad = 0 }
+            {
+                mode = $1
+                name = $NF
+                if (substr(mode, 1, 1) != "-") { bad = 1; exit 1 }
+                if (name ~ /^\// || name ~ /\.\./ || name ~ /\// || name !~ /^[A-Za-z0-9._-]+$/) { bad = 1; exit 1 }
+            }
+            END { exit bad }
+        '; then
+            log_upgrade "ERROR: rejected unsafe archive members in ${PFILE}"
+            rm -rf "$STAGE_DIR"
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            continue
+        fi
         if ! tar -xf "$pkg" -C "$STAGE_DIR" 2>/dev/null; then
             log_upgrade "ERROR: corrupt package ${PFILE}"
             rm -rf "$STAGE_DIR"
             mv "$pkg" "${pkg}.failed" 2>/dev/null || true
             continue
         fi
-        if [ -f "$STAGE_DIR/SHA256SUMS" ]; then
-            if ! (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
-                log_upgrade "ERROR: SHA256 verification failed for ${PFILE}"
-                rm -rf "$STAGE_DIR"
-                mv "$pkg" "${pkg}.failed" 2>/dev/null || true
-                continue
+        # Mandatory SHA256SUMS verification covering every extracted file
+        if [ ! -f "$STAGE_DIR/SHA256SUMS" ] || [ -L "$STAGE_DIR/SHA256SUMS" ]; then
+            log_upgrade "ERROR: missing mandatory SHA256SUMS in ${PFILE}"
+            rm -rf "$STAGE_DIR"
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            continue
+        fi
+        if ! (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+            log_upgrade "ERROR: SHA256 verification failed for ${PFILE}"
+            rm -rf "$STAGE_DIR"
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            continue
+        fi
+        UNVERIFIED=0
+        for ext_f in "$STAGE_DIR"/*; do
+            [ -e "$ext_f" ] || continue
+            eb="$(basename "$ext_f")"
+            if [ -L "$ext_f" ] || [ ! -f "$ext_f" ]; then
+                UNVERIFIED=1; break
             fi
+            [ "$eb" = "SHA256SUMS" ] && continue
+            if ! awk -v f="$eb" '$2 == f || $2 == ("*" f) { ok=1 } END { exit !ok }' "$STAGE_DIR/SHA256SUMS"; then
+                UNVERIFIED=1; break
+            fi
+        done
+        if [ "$UNVERIFIED" = "1" ]; then
+            log_upgrade "ERROR: unverified or non-regular file in ${PFILE}"
+            rm -rf "$STAGE_DIR"
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            continue
         fi
         # [Q-01] Parse manifest.env strictly as data (NEVER `source`/`.` it under PID 1)
         KIND=""
         NAME=""
         VERSION=""
-        if [ -f "$STAGE_DIR/manifest.env" ]; then
+        if [ -f "$STAGE_DIR/manifest.env" ] && [ ! -L "$STAGE_DIR/manifest.env" ]; then
             while IFS='=' read -r mk mv_val || [ -n "$mk" ]; do
                 mv_val="${mv_val#\"}"
                 mv_val="${mv_val%\"}"
@@ -250,7 +290,7 @@ if [ -n "$DATA_DEV" ]; then
                 esac
             done < "$STAGE_DIR/manifest.env"
         fi
-        if [ "$KIND" = "system" ] && [ -f "$STAGE_DIR/system.sqfs" ]; then
+        if [ "$KIND" = "system" ] && [ -f "$STAGE_DIR/system.sqfs" ] && [ ! -L "$STAGE_DIR/system.sqfs" ]; then
             if ! is_writable_boot_dev; then
                 log_upgrade "ERROR: boot medium $BOOT_DEV is read-only (eject ISO or run /system install)"
             elif remount_boot_rw; then
@@ -258,18 +298,18 @@ if [ -n "$DATA_DEV" ]; then
                 # roll back every swapped file and preserve the package if any write fails.
                 OK_SYS=1
                 apply_system_file "$STAGE_DIR/system.sqfs" "$ROOTFILE" || OK_SYS=0
-                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/initramfs.cpio.xz" ]; then
+                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/initramfs.cpio.xz" ] && [ ! -L "$STAGE_DIR/initramfs.cpio.xz" ]; then
                     apply_system_file "$STAGE_DIR/initramfs.cpio.xz" initramfs.cpio.xz || OK_SYS=0
                 fi
-                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/vmlinuz" ]; then
+                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/vmlinuz" ] && [ ! -L "$STAGE_DIR/vmlinuz" ]; then
                     apply_system_file "$STAGE_DIR/vmlinuz" vmlinuz || OK_SYS=0
                 fi
                 if [ "$OK_SYS" = "1" ]; then
-                    if [ -f "$STAGE_DIR/grub.cfg" ]; then
+                    if [ -f "$STAGE_DIR/grub.cfg" ] && [ ! -L "$STAGE_DIR/grub.cfg" ]; then
                         mkdir -p /mnt/iso/boot/grub 2>/dev/null || true
                         cp "$STAGE_DIR/grub.cfg" /mnt/iso/boot/grub/grub.cfg 2>/dev/null || true
                     fi
-                    if [ -f "$STAGE_DIR/BOOTX64.EFI" ]; then
+                    if [ -f "$STAGE_DIR/BOOTX64.EFI" ] && [ ! -L "$STAGE_DIR/BOOTX64.EFI" ]; then
                         mkdir -p /mnt/iso/EFI/BOOT 2>/dev/null || true
                         cp "$STAGE_DIR/BOOTX64.EFI" /mnt/iso/EFI/BOOT/BOOTX64.EFI 2>/dev/null || true
                     fi

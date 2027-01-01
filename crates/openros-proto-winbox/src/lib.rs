@@ -1398,7 +1398,7 @@ fn dispatch_message<B: SystemBackend + 'static>(
         let allowed = {
             let guard = engine.lock().expect("engine mutex poisoned");
             let has_write = guard.actor_has_policy(&session.username, openros_auth::Policy::Write);
-            let needs_policy = matches!(to, [13, 1] | [13, 2]);
+            let needs_policy = matches!(to, [13, 1] | [13, 2] | [146] | [146, 1..=5]);
             has_write
                 && (!needs_policy
                     || guard.actor_has_policy(&session.username, openros_auth::Policy::Policy))
@@ -1434,7 +1434,7 @@ fn dispatch_message<B: SystemBackend + 'static>(
         ([29, 2], _) => vec![windows::handle_speed_test(session, msg, cmd)],
         ([29, 1], _) => vec![windows::handle_btest_server(msg, cmd, engine)],
         // Tools -> Traffic Monitor ([20, 49]), Traffic Generator ([119, 1]), Email ([40]), Packet Sniffer ([45, 1])
-        ([20, 49], _) => vec![windows::handle_traffic_monitor(msg, cmd, engine)],
+        ([20, 49], _) => vec![windows::handle_traffic_monitor(session, msg, cmd, engine)],
         ([119, 1], _) => vec![windows::handle_traffic_generator(session, msg, cmd, engine)],
         ([40], _) => vec![windows::handle_email(session, msg, cmd, engine)],
         ([45, 1], _) => vec![windows::handle_packet_sniffer_settings(msg, cmd, engine)],
@@ -2405,8 +2405,12 @@ fn handle_users<B: SystemBackend>(
                     if let Some(pw) = msg.get_text(0x03).or_else(|| msg.get_text(0x1D)) {
                         patch.insert("password".into(), pw);
                     }
-                    if !patch.is_empty() && !target.is_empty() {
-                        let _ = guard.set_generic_entry("user", &target, patch);
+                    if !patch.is_empty()
+                        && !target.is_empty()
+                        && let Err(e) =
+                            guard.set_generic_entry_as("user", &target, patch, &session.username)
+                    {
+                        return error_reply(msg, ERR_FAILED, &e);
                     }
                 }
             }
@@ -8715,6 +8719,98 @@ mod tests {
             creds.lookup("bob"),
             None,
             "hash without winbox-verifier must not be treated as plaintext password"
+        );
+    }
+
+    #[test]
+    fn winbox_security_traffic_monitor_owner_container_policy_and_self_group_lock() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        {
+            let mut g = engine.lock().unwrap();
+            g.execute("/user add name=ops group=write password=pw", "admin")
+                .unwrap();
+            g.execute("/user add name=admin2 group=full password=pw2", "admin")
+                .unwrap();
+            g.execute(
+                "/tool traffic-monitor add name=tm1 interface=ether1 threshold=100 trigger=above on-event=\"/system identity print\"",
+                "admin",
+            )
+            .unwrap();
+        }
+
+        let mut ops_sess = SessionState::new("ops".into());
+
+        // 1. CRIT-01: write-only user editing admin's traffic-monitor via WinBox overwrites owner to "ops"
+        let tm_id = {
+            let g = engine.lock().unwrap();
+            let row = g.backend().list_generic("tool/traffic-monitor")[0].clone();
+            assert_eq!(row.get("owner").map(String::as_str), Some("admin"));
+            stable_obj_id(row.get(".id").unwrap())
+        };
+        let mut set_tm = M2Message::new();
+        set_tm.add_u32_array(SYS_TO, vec![20, 49]);
+        set_tm.add_u32(SYS_CMD, STD_SET);
+        set_tm.add_u32(STD_ID, tm_id);
+        set_tm.add_string(0x09, "/system identity set name=hijack");
+        let _ = dispatch_message(&mut ops_sess, &set_tm, &engine);
+        {
+            let g = engine.lock().unwrap();
+            let row = g.backend().list_generic("tool/traffic-monitor")[0].clone();
+            assert_eq!(
+                row.get("owner").map(String::as_str),
+                Some("ops"),
+                "WinBox traffic-monitor STD_SET must stamp session user as owner"
+            );
+        }
+
+        // 2. HIGH-03: write-only user is denied container actions ([146]) and container CRUD ([146, 1])
+        for target in [vec![146u32], vec![146, 1], vec![146, 4]] {
+            let mut cmsg = M2Message::new();
+            cmsg.add_u32_array(SYS_TO, target.clone());
+            cmsg.add_u32(SYS_CMD, STD_ADD);
+            cmsg.add_string(STD_NAME, "evil-ct");
+            let reps = dispatch_message(&mut ops_sess, &cmsg, &engine);
+            assert!(
+                reps[0].get_u32(SYS_ERRNO).is_some(),
+                "write-only user must be denied container mutation on {target:?}"
+            );
+        }
+
+        // 3. HIGH-04: logged-in full user cannot change their own group via WinBox handle_users STD_SET
+        let mut admin2_sess = SessionState::new("admin2".into());
+        let (admin2_id, read_gid) = {
+            let g = engine.lock().unwrap();
+            let uid = g
+                .backend()
+                .list_generic("user")
+                .iter()
+                .find(|r| r.get("name").map(String::as_str) == Some("admin2"))
+                .and_then(|r| r.get(".id"))
+                .map(|s| stable_obj_id(s))
+                .unwrap();
+            let rgid = g
+                .backend()
+                .list_generic("user/group")
+                .iter()
+                .enumerate()
+                .find(|(_, grp)| grp.get("name").map(String::as_str) == Some("read"))
+                .map(|(i, grp)| {
+                    grp.get(".id")
+                        .map(|s| stable_obj_id(s))
+                        .unwrap_or((i + 1) as u32)
+                })
+                .unwrap();
+            (uid, rgid)
+        };
+        let mut self_grp = M2Message::new();
+        self_grp.add_u32_array(SYS_TO, vec![13, 1]);
+        self_grp.add_u32(SYS_CMD, STD_SET);
+        self_grp.add_u32(STD_ID, admin2_id);
+        self_grp.add_u32(0x02, read_gid);
+        let reps = dispatch_message(&mut admin2_sess, &self_grp, &engine);
+        assert!(
+            reps[0].get_u32(SYS_ERRNO).is_some(),
+            "WinBox handle_users STD_SET must reject self-group change"
         );
     }
 }

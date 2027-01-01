@@ -426,11 +426,8 @@ server default {
 }
 EOF
     cat > "$d/etc/freeradius-default/clients.conf" <<'EOF'
-client localhost {
-    ipaddr = 127.0.0.1
-    secret = openros-radius-secret
-    nas_type = mikrotik
-}
+# OpenROS User Manager RADIUS clients file (/rw/etc/freeradius/clients.conf)
+# Populated at boot using the per-device CSPRNG secret in /rw/etc/openros/.radius-local-secret.
 EOF
     cat > "$d/etc/freeradius-default/users" <<'EOF'
 # OpenROS User Manager RADIUS users file (/rw/etc/freeradius/users)
@@ -441,10 +438,34 @@ EOF
     cat > "$d/etc/openros/packages.d/50-user-manager.sh" <<'EOF'
 #!/bin/sh
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-mkdir -p /rw/etc/freeradius /rw/var/log/freeradius/radacct /run/freeradius
-for f in radiusd.conf clients.conf users; do
+mkdir -p /rw/etc/openros /rw/etc/freeradius /rw/var/log/freeradius/radacct /run/freeradius
+chmod 700 /rw/etc/openros /rw/etc/freeradius 2>/dev/null || true
+for f in radiusd.conf users; do
     [ -f "/rw/etc/freeradius/$f" ] || cp "/etc/freeradius-default/$f" "/rw/etc/freeradius/$f"
 done
+SECRET_FILE="/rw/etc/openros/.radius-local-secret"
+if [ ! -s "$SECRET_FILE" ]; then
+    (
+        umask 077
+        od -An -tx1 -N 32 /dev/urandom 2>/dev/null | tr -d ' \n' > "${SECRET_FILE}.tmp"
+        mv "${SECRET_FILE}.tmp" "$SECRET_FILE"
+        chmod 600 "$SECRET_FILE"
+    )
+fi
+LOCAL_SECRET="$(tr -d '\r\n' < "$SECRET_FILE" 2>/dev/null || true)"
+if [ ! -f /rw/etc/freeradius/clients.conf ] && [ -n "$LOCAL_SECRET" ]; then
+    (
+        umask 077
+        cat > /rw/etc/freeradius/clients.conf <<CLIEOF
+client localhost {
+    ipaddr = 127.0.0.1
+    secret = ${LOCAL_SECRET}
+    nas_type = mikrotik
+}
+CLIEOF
+        chmod 600 /rw/etc/freeradius/clients.conf
+    )
+fi
 while true; do
     if [ -f /rw/etc/freeradius/disabled ]; then
         sleep 5

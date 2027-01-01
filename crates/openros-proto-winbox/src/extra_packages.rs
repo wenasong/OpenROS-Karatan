@@ -1824,6 +1824,7 @@ pub(crate) fn handle_userman_routers<B: SystemBackend>(
                 .and_then(decode_addr_submsg)
                 .or_else(|| msg.get_text(0x05))
                 .unwrap_or_else(|| "127.0.0.1".into());
+            let is_loopback = matches!(addr.trim(), "127.0.0.1" | "::1" | "localhost");
             row.insert("address".into(), addr);
             row.insert(
                 "protocol".into(),
@@ -1832,7 +1833,14 @@ pub(crate) fn handle_userman_routers<B: SystemBackend>(
             row.insert(
                 "shared-secret".into(),
                 msg.get_text(0x01)
-                    .unwrap_or_else(|| "openros-radius-secret".into()),
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if is_loopback {
+                            openros_engine::user_manager::local_radius_secret()
+                        } else {
+                            String::new()
+                        }
+                    }),
             );
             row.insert(
                 "coa-port".into(),

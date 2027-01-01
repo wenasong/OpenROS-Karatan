@@ -17,6 +17,22 @@ use serde::{Deserialize, Serialize};
 pub const MIN_I2C_ADDR: u8 = 0x03;
 /// Maximum valid 7-bit user-addressable I2C/SMBus address (`0x78..=0x7F` are reserved).
 pub const MAX_I2C_ADDR: u8 = 0x77;
+/// Maximum allowed M.2 reset pulse sleep duration in milliseconds (prevents daemon/boot hangs).
+pub const MAX_M2_RESET_PULSE_MS: u64 = 5_000;
+/// Maximum allowed M.2 rail settle sleep duration in milliseconds (prevents daemon/boot hangs).
+pub const MAX_M2_SETTLE_MS: u64 = 15_000;
+
+/// Returns `true` if `addr` is a sensitive SMBus/I2C target that raw writes must refuse:
+/// - `0x50..=0x57`: DDR4/DDR5 DIMM SPD EEPROMs (writes can permanently brick RAM POST)
+/// - `0x30..=0x37`: SPD EEPROM write-protect / page-select addresses
+/// - `0x08`: SMBus Host
+/// - `0x0C`: SMBus Alert Response Address (ARA)
+/// - `0x61`: SMBus Device Default Address
+pub fn is_sensitive_i2c_write_address(addr: u8) -> bool {
+    (0x50..=0x57).contains(&addr)
+        || (0x30..=0x37).contains(&addr)
+        || matches!(addr, 0x08 | 0x0C | 0x61)
+}
 
 /// Kernel-bound child device discovered under `/sys/bus/i2c/devices/<bus>-00<addr>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,6 +544,68 @@ mod linux_impl {
         Ok(results)
     }
 
+    /// Scan 7-bit addresses `first..=last` on `/dev/i2c-<bus>` strictly read-only (`smbus_read_byte` only;
+    /// never issues `smbus_write_quick` or any write transaction).
+    pub fn scan_bus_read_only(bus: u32, first: u8, last: u8) -> Result<Vec<I2cScanEntry>, String> {
+        let first = validate_i2c_address(first)?;
+        let last = validate_i2c_address(last)?;
+        if first > last {
+            return Err(format!(
+                "invalid scan range: first 0x{first:02x} > last 0x{last:02x}"
+            ));
+        }
+        let path = dev_path(bus);
+        if !path.exists() {
+            return Err(format!(
+                "I2C/SMBus device '{}' does not exist (ensure CONFIG_I2C_CHARDEV=y / i2c-dev is loaded)",
+                path.display()
+            ));
+        }
+
+        let bound: BTreeMap<u8, I2cBoundDevice> = list_buses()
+            .into_iter()
+            .find(|b| b.bus == bus)
+            .map(|b| {
+                b.bound_devices
+                    .into_iter()
+                    .map(|d| (d.address, d))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut results = Vec::with_capacity(usize::from(last - first) + 1);
+        for addr in first..=last {
+            if let Some(dev) = bound.get(&addr)
+                && dev.driver.is_some()
+            {
+                results.push(I2cScanEntry {
+                    address: addr,
+                    status: I2cSlotStatus::BusyByDriver,
+                    name: Some(dev.name.clone()),
+                    driver: dev.driver.clone(),
+                });
+                continue;
+            }
+
+            let probe_ok = LinuxI2CDevice::new(&path, u16::from(addr))
+                .ok()
+                .is_some_and(|mut dev| dev.smbus_read_byte().is_ok());
+
+            let meta = bound.get(&addr);
+            results.push(I2cScanEntry {
+                address: addr,
+                status: if probe_ok {
+                    I2cSlotStatus::Present
+                } else {
+                    I2cSlotStatus::Empty
+                },
+                name: meta.map(|d| d.name.clone()),
+                driver: meta.and_then(|d| d.driver.clone()),
+            });
+        }
+        Ok(results)
+    }
+
     /// Perform an SMBus read (`i2cget` equivalent).
     pub fn smbus_get(bus: u32, addr: u8, reg: Option<u8>, mode: SmbusMode) -> Result<u16, String> {
         let mut dev = open_device(bus, addr)?;
@@ -566,6 +644,12 @@ mod linux_impl {
         value: u16,
         mode: SmbusMode,
     ) -> Result<(), String> {
+        let addr = validate_i2c_address(addr)?;
+        if is_sensitive_i2c_write_address(addr) {
+            return Err(format!(
+                "refusing raw SMBus write to sensitive hardware address 0x{addr:02x} (SPD EEPROM / SMBus system address)"
+            ));
+        }
         let mut dev = open_device(bus, addr)?;
         match mode {
             SmbusMode::Byte => {
@@ -681,6 +765,14 @@ mod linux_impl {
         Err("I2C/SMBus device access is only supported on Linux".into())
     }
 
+    pub fn scan_bus_read_only(
+        _bus: u32,
+        _first: u8,
+        _last: u8,
+    ) -> Result<Vec<I2cScanEntry>, String> {
+        Err("I2C/SMBus device access is only supported on Linux".into())
+    }
+
     pub fn smbus_get(
         _bus: u32,
         _addr: u8,
@@ -714,7 +806,9 @@ mod linux_impl {
     }
 }
 
-pub use linux_impl::{read_smbus_health_sensors, scan_bus, smbus_dump, smbus_get, smbus_set};
+pub use linux_impl::{
+    read_smbus_health_sensors, scan_bus, scan_bus_read_only, smbus_dump, smbus_get, smbus_set,
+};
 
 /// Supported I2C GPIO expander profiles for M.2 WWAN slot power control (`W_DISABLE#` / `PERST#` / `VCC`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -810,7 +904,8 @@ impl Default for M2PowerConfig {
 }
 
 impl M2PowerConfig {
-    /// Validate address range, bit mask, and profile-specific register parameters.
+    /// Validate address range, sensitive-address denylist, bounded sleep caps, bit mask,
+    /// and profile-specific register parameters.
     pub fn validate(&self) -> Result<u8, String> {
         let addr_u8 = u8::try_from(self.address).map_err(|_| {
             format!(
@@ -819,6 +914,23 @@ impl M2PowerConfig {
             )
         })?;
         let addr = validate_i2c_address(addr_u8)?;
+        if is_sensitive_i2c_write_address(addr) {
+            return Err(format!(
+                "refusing M.2 power control on sensitive SMBus address 0x{addr:02x} (SPD EEPROM / SMBus system address)"
+            ));
+        }
+        if self.reset_pulse_ms > MAX_M2_RESET_PULSE_MS {
+            return Err(format!(
+                "reset_pulse_ms {} exceeds safe maximum ({MAX_M2_RESET_PULSE_MS} ms)",
+                self.reset_pulse_ms
+            ));
+        }
+        if self.settle_ms > MAX_M2_SETTLE_MS {
+            return Err(format!(
+                "settle_ms {} exceeds safe maximum ({MAX_M2_SETTLE_MS} ms)",
+                self.settle_ms
+            ));
+        }
         match self.profile {
             M2PowerProfile::Pca9534
             | M2PowerProfile::Tca9534
@@ -934,7 +1046,7 @@ pub fn discover_m2_power_expanders() -> Result<Vec<M2ExpanderCandidate>, String>
         let mut seen_addrs = BTreeSet::new();
         if bus.has_dev_node {
             for &(first, last, family) in ranges {
-                if let Ok(entries) = scan_bus(bus.bus, first, last) {
+                if let Ok(entries) = scan_bus_read_only(bus.bus, first, last) {
                     for e in entries {
                         if matches!(
                             e.status,
@@ -1112,34 +1224,33 @@ fn drive_m2_pins(
 
 fn apply_m2_power_state(cfg: &M2PowerConfig, power_on: bool) -> Result<M2PowerReport, String> {
     let addr = cfg.validate()?;
+    let reset_pulse_ms = cfg.reset_pulse_ms.min(MAX_M2_RESET_PULSE_MS);
+    let settle_ms = cfg.settle_ms.min(MAX_M2_SETTLE_MS);
     let mut steps = Vec::new();
 
-    if power_on && cfg.reset_pulse_ms > 0 {
+    if power_on && reset_pulse_ms > 0 {
         drive_m2_pins(cfg, addr, false, &mut steps)?;
-        std::thread::sleep(Duration::from_millis(cfg.reset_pulse_ms));
+        std::thread::sleep(Duration::from_millis(reset_pulse_ms));
         steps.push(M2PowerStep {
             action: "reset-pulse".into(),
             register: None,
             before: None,
             after: None,
-            detail: format!(
-                "held power off for {} ms before asserting power on",
-                cfg.reset_pulse_ms
-            ),
+            detail: format!("held power off for {reset_pulse_ms} ms before asserting power on"),
         });
     }
 
     drive_m2_pins(cfg, addr, power_on, &mut steps)?;
 
     let pci_rescan_status = if power_on {
-        if cfg.settle_ms > 0 {
-            std::thread::sleep(Duration::from_millis(cfg.settle_ms));
+        if settle_ms > 0 {
+            std::thread::sleep(Duration::from_millis(settle_ms));
             steps.push(M2PowerStep {
                 action: "settle".into(),
                 register: None,
                 before: None,
                 after: None,
-                detail: format!("waited {} ms for M.2 modem rails to settle", cfg.settle_ms),
+                detail: format!("waited {settle_ms} ms for M.2 modem rails to settle"),
             });
         }
         if cfg.pci_rescan {
@@ -1418,6 +1529,29 @@ mod tests {
             ..Default::default()
         };
         assert!(bad_addr_wide.validate().is_err());
+
+        for &sens in &[0x08u8, 0x0C, 0x30, 0x37, 0x50, 0x57, 0x61] {
+            assert!(is_sensitive_i2c_write_address(sens));
+            let sens_cfg = M2PowerConfig {
+                address: u16::from(sens),
+                ..Default::default()
+            };
+            assert!(sens_cfg.validate().is_err());
+            assert!(smbus_set(0, sens, 0x00, 0x01, SmbusMode::Byte).is_err());
+        }
+        assert!(!is_sensitive_i2c_write_address(0x20));
+
+        let bad_pulse = M2PowerConfig {
+            reset_pulse_ms: MAX_M2_RESET_PULSE_MS + 1,
+            ..Default::default()
+        };
+        assert!(bad_pulse.validate().is_err());
+
+        let bad_settle = M2PowerConfig {
+            settle_ms: MAX_M2_SETTLE_MS + 1,
+            ..Default::default()
+        };
+        assert!(bad_settle.validate().is_err());
 
         let bad_mask = M2PowerConfig {
             bit_mask: 0,

@@ -338,6 +338,72 @@ export TERM="${TERM:-xterm-256color}"
 export OPENROS_CONFIG=/rw/etc/openros/config.json
 export OPENROS_IPC_SOCKET=/run/openrosd.sock
 if [ "$1" = "-c" ] && [ -n "$2" ]; then
+    case "$2" in
+        /usr/libexec/sftp-server|/usr/lib/openssh/sftp-server|/usr/lib/sftp-server|internal-sftp)
+            [ -x /usr/lib/sftp-server ] && exec /usr/lib/sftp-server -d /rw/files
+            echo "error: sftp-server not installed" >&2
+            exit 1
+            ;;
+        scp\ *|/usr/bin/scp\ *)
+            case "$2" in
+                *[\;\|\&\`\$\<\>\(\)\{\}\"\'\\]* )
+                    echo "error: invalid characters in scp command" >&2
+                    exit 1
+                    ;;
+            esac
+            mkdir -p /rw/files && cd /rw/files || exit 1
+            SCP_BIN="/usr/bin/scp"
+            [ -x "$SCP_BIN" ] || SCP_BIN="$(command -v scp 2>/dev/null || true)"
+            [ -x "$SCP_BIN" ] || { echo "error: scp not installed" >&2; exit 1; }
+            SCP_UPLOAD=0
+            FIRST=1
+            set -f
+            # shellcheck disable=SC2086
+            set -- $2
+            set +f
+            CMD="$1"; shift
+            [ "$CMD" = "scp" ] || [ "$CMD" = "/usr/bin/scp" ] || { echo "error: invalid scp command" >&2; exit 1; }
+            ARGS_OK=1
+            PATH_COUNT=0
+            for tok in "$@"; do
+                case "$tok" in
+                    -f|-r|-p|-d|-O|-v) ;;
+                    -t) SCP_UPLOAD=1 ;;
+                    -*) echo "error: disallowed scp option '$tok'" >&2; exit 1 ;;
+                    *)
+                        PATH_COUNT=$((PATH_COUNT + 1))
+                        case "$tok" in
+                            *..*|-*) echo "error: path traversal not allowed" >&2; exit 1 ;;
+                            /*)
+                                case "$tok" in
+                                    /rw/files|/rw/files/*) ;;
+                                    *) echo "error: scp path must remain inside /rw/files" >&2; exit 1 ;;
+                                esac
+                                ;;
+                        esac
+                        REAL_P="$(readlink -f "$tok" 2>/dev/null || true)"
+                        if [ -n "$REAL_P" ]; then
+                            case "$REAL_P" in
+                                /rw/files|/rw/files/*) ;;
+                                *) echo "error: scp target escapes /rw/files" >&2; exit 1 ;;
+                            esac
+                        fi
+                        ;;
+                esac
+            done
+            [ "$PATH_COUNT" -ge 1 ] || { echo "error: missing scp target path" >&2; exit 1; }
+            if [ "$SCP_UPLOAD" = "1" ]; then
+                CUR_USER="$(id -un 2>/dev/null || echo '')"
+                if [ -n "$CUR_USER" ] && [ "$CUR_USER" != "admin" ] && [ "$CUR_USER" != "root" ]; then
+                    if /bin/openrosd exec "/user print" 2>/dev/null | grep -E " ${CUR_USER}[[:space:]]+read([[:space:]]|$)" >/dev/null 2>&1; then
+                        echo "error: not enough permissions for upload" >&2
+                        exit 1
+                    fi
+                fi
+            fi
+            exec "$SCP_BIN" "$@"
+            ;;
+    esac
     exec /bin/openrosd exec "$2"
 fi
 exec /bin/openrosd cli
@@ -408,14 +474,20 @@ export OPENROS_IPC_SOCKET=/run/openrosd.sock
 
 mkdir -p /dev/pts /rw/etc/openros /rw/etc/dropbear /rw/files /rw/packages /rw/upgrade /run/openros-ssh/admin/.ssh /etc/openros/packages.d /run/bird /etc/bird /run/frr /var/run/frr /etc/frr
 # /etc is a tmpfs overlay: keep the SSH host keys on /rw so they survive a reboot
+chmod 700 /rw/etc/openros /rw/etc/dropbear 2>/dev/null || true
 mount -o bind /rw/etc/dropbear /etc/dropbear 2>/dev/null || true
-chmod 1777 /rw/files 2>/dev/null || true
+chown 1000:1000 /rw/files 2>/dev/null || true
+chmod 750 /rw/files 2>/dev/null || true
 chown -R 1000:1000 /run/openros-ssh/admin 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 hostname OpenROS-M90n-IoT 2>/dev/null || true
 ip link set lo up 2>/dev/null || true
 dmesg -n 1 2>/dev/null || true
 syslogd -O /run/openros-syslog.log -s 256 2>/dev/null || true
+
+set_oom_adj() {
+    [ -w /proc/self/oom_score_adj ] && echo "$1" > /proc/self/oom_score_adj 2>/dev/null || true
+}
 
 echo "Booting OpenROS-Karatan for Lenovo ThinkCentre M90n-1 Nano IoT (Linux next-20261229)..."
 
@@ -457,6 +529,7 @@ fi
 # Start Dropbear SSH server (TCP 22)
 if [ -x /sbin/dropbear ]; then
     (
+        set_oom_adj -500
         while true; do
             DB_FLAGS="-F -E -R -w -p 22"
             [ ! -f /rw/etc/openros/.admin-password-set ] && DB_FLAGS="$DB_FLAGS -B"
@@ -467,16 +540,20 @@ if [ -x /sbin/dropbear ]; then
 fi
 
 # Start BIRD 3 / FRR if bundled
-[ -x /usr/sbin/bird ] && /usr/sbin/bird -c /etc/bird/bird.conf -s /run/bird/bird.ctl -P /run/bird/bird.pid >/dev/null 2>&1 || true
+[ -x /usr/sbin/bird ] && ( set_oom_adj -200; exec /usr/sbin/bird -c /etc/bird/bird.conf -s /run/bird/bird.ctl -P /run/bird/bird.pid >/dev/null 2>&1 ) || true
 if [ -x /usr/lib/frr/zebra ]; then
-    [ -x /usr/lib/frr/mgmtd ] && /usr/lib/frr/mgmtd -d -u root -g root -A 127.0.0.1 --log file:/run/openros-frr.log >/dev/null 2>&1 || true
-    /usr/lib/frr/zebra -d -u root -g root -A 127.0.0.1 --log file:/run/openros-frr.log >/dev/null 2>&1 || true
-    [ -x /usr/lib/frr/ospfd ] && /usr/lib/frr/ospfd -d -u root -g root -A 127.0.0.1 --log file:/run/openros-frr.log >/dev/null 2>&1 || true
+    (
+        set_oom_adj -200
+        [ -x /usr/lib/frr/mgmtd ] && /usr/lib/frr/mgmtd -d -u root -g root -A 127.0.0.1 --log file:/run/openros-frr.log >/dev/null 2>&1 || true
+        /usr/lib/frr/zebra -d -u root -g root -A 127.0.0.1 --log file:/run/openros-frr.log >/dev/null 2>&1 || true
+        [ -x /usr/lib/frr/ospfd ] && /usr/lib/frr/ospfd -d -u root -g root -A 127.0.0.1 --log file:/run/openros-frr.log >/dev/null 2>&1 || true
+    )
 fi
 
 # Start unified OpenROS daemon (WinBox 8291, WebFig/REST 80, API 8728, MNDP, DNS, DHCP, RoMON, Torch)
 (
     export OPENROS_ALLOW_INSECURE_LAN=1
+    set_oom_adj -500
     while true; do
         /bin/openrosd serve --socket /run/openrosd.sock >/run/openrosd.log 2>&1 || true
         sleep 2

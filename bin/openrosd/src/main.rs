@@ -130,23 +130,42 @@ fn main() -> ExitCode {
                 } else {
                     ConfigStore::from_env()
                 };
-                if let Ok(Some(snap)) = boot_store.load()
-                    && let Some(res) =
-                        openros_engine::apply_boot_m2_power_from_tables(&snap.generic_tables)
-                {
-                    match res {
-                        Ok(report) => {
-                            eprintln!(
-                                "openros: M.2 I2C power-on applied (bus={} addr=0x{:02x} profile={} steps={} pci-rescan={})",
-                                report.bus,
-                                report.address,
-                                report.profile,
-                                report.steps.len(),
-                                report.pci_rescan_status
-                            );
+                if let Ok(Some(mut snap)) = boot_store.load() {
+                    // Defensively clamp persisted M.2 delays so corrupted/crafted config.json
+                    // values can never hang boot-init before networking & SSH start.
+                    if let Some(rows) = snap.generic_tables.get_mut("system/i2c/m2-power") {
+                        for row in rows.iter_mut() {
+                            if let Some(v) = row.get_mut("reset-pulse-ms")
+                                && let Ok(ms) = v.trim().parse::<u64>()
+                                && ms > openros_sys::i2c::MAX_M2_RESET_PULSE_MS
+                            {
+                                *v = openros_sys::i2c::MAX_M2_RESET_PULSE_MS.to_string();
+                            }
+                            if let Some(v) = row.get_mut("settle-ms")
+                                && let Ok(ms) = v.trim().parse::<u64>()
+                                && ms > openros_sys::i2c::MAX_M2_SETTLE_MS
+                            {
+                                *v = openros_sys::i2c::MAX_M2_SETTLE_MS.to_string();
+                            }
                         }
-                        Err(e) => {
-                            eprintln!("warning: boot-init M.2 I2C power-on failed: {e}");
+                    }
+                    if let Some(res) =
+                        openros_engine::apply_boot_m2_power_from_tables(&snap.generic_tables)
+                    {
+                        match res {
+                            Ok(report) => {
+                                eprintln!(
+                                    "openros: M.2 I2C power-on applied (bus={} addr=0x{:02x} profile={} steps={} pci-rescan={})",
+                                    report.bus,
+                                    report.address,
+                                    report.profile,
+                                    report.steps.len(),
+                                    report.pci_rescan_status
+                                );
+                            }
+                            Err(e) => {
+                                eprintln!("warning: boot-init M.2 I2C power-on failed: {e}");
+                            }
                         }
                     }
                 }

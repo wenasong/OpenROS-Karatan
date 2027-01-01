@@ -70,6 +70,7 @@ pub struct Engine<B: SystemBackend> {
     boot_epoch: u32,
     files_dir: PathBuf,
     revision: u64,
+    in_event_script: bool,
 }
 
 fn default_files_dir() -> PathBuf {
@@ -125,6 +126,7 @@ impl<B: SystemBackend> Engine<B> {
             boot_epoch: now_epoch_u32(),
             files_dir: default_files_dir(),
             revision: 1,
+            in_event_script: false,
         };
         e.record_log("system,info", "OpenROS-Rust engine initialized");
         e
@@ -149,6 +151,7 @@ impl<B: SystemBackend> Engine<B> {
             boot_epoch: now_epoch_u32(),
             files_dir: default_files_dir(),
             revision: 1,
+            in_event_script: false,
         };
         if restored {
             e.record_log(
@@ -202,9 +205,17 @@ impl<B: SystemBackend> Engine<B> {
     pub fn set_generic_singleton(
         &mut self,
         table: &str,
-        fields: BTreeMap<String, String>,
+        mut fields: BTreeMap<String, String>,
     ) -> Result<(), String> {
         let existing = self.backend.list_generic(table);
+        if table == "user" && fields.contains_key("password") {
+            let uname = fields
+                .get("name")
+                .cloned()
+                .or_else(|| existing.first().and_then(|r| r.get("name").cloned()))
+                .unwrap_or_default();
+            protect_user_credentials(&uname, &mut fields);
+        }
         if let Some(id) = existing.first().and_then(|r| r.get(".id")).cloned() {
             self.backend.set_generic(table, &id, fields)?;
         } else {
@@ -251,6 +262,32 @@ impl<B: SystemBackend> Engine<B> {
         self.bump_revision();
         self.persist_if_enabled()?;
         Ok(())
+    }
+
+    /// Update a generic table entry on behalf of `actor`, enforcing centralized invariants
+    /// such as preventing a logged-in user from changing their own `/user` group.
+    pub fn set_generic_entry_as(
+        &mut self,
+        table: &str,
+        id: &str,
+        fields: BTreeMap<String, String>,
+        actor: &str,
+    ) -> Result<(), String> {
+        if table == "user"
+            && let Some(new_group) = fields.get("group")
+        {
+            let target_row = self.backend.list_generic("user").into_iter().find(|r| {
+                r.get(".id").map(String::as_str) == Some(id)
+                    || r.get("name").map(String::as_str) == Some(id)
+            });
+            if let Some(row) = target_row
+                && row.get("name").map(String::as_str) == Some(actor)
+                && row.get("group").map(String::as_str) != Some(new_group.as_str())
+            {
+                return Err("cannot change group of currently logged-in user".into());
+            }
+        }
+        self.set_generic_entry(table, id, fields)
     }
 
     /// Migrate any legacy plaintext passwords in the `user` table to salted PBKDF2 hashes
@@ -570,6 +607,30 @@ impl<B: SystemBackend> Engine<B> {
         res
     }
 
+    /// Run a closure with `in_event_script = true`, ensuring canonical `/user` and `/user/group`
+    /// mutation blocking across prefix abbreviations, context switches, and nested `/system script run`.
+    pub fn with_event_script_guard<F, R>(&mut self, f: F) -> R
+    where
+        F: FnOnce(&mut Self) -> R,
+    {
+        let prev = self.in_event_script;
+        self.in_event_script = true;
+        let out = f(self);
+        self.in_event_script = prev;
+        out
+    }
+
+    /// Execute a command line inside a scoped event-script guard (`scheduler`, `traffic-monitor`,
+    /// `netwatch`) using an isolated navigation context.
+    pub fn execute_in_event_script(
+        &mut self,
+        session_ctx: &mut Vec<String>,
+        line: &str,
+        actor: &str,
+    ) -> Result<CommandOutput, String> {
+        self.with_event_script_guard(|e| e.execute_in_context(session_ctx, line, actor))
+    }
+
     pub fn prompt_for_context(&self, user: &str, session_ctx: &[String]) -> String {
         let safe_suffix = if self.safe_mode.is_some() {
             "<SAFE>"
@@ -783,11 +844,23 @@ impl<B: SystemBackend> Engine<B> {
                 self.context.pop();
                 return Ok(CommandOutput::empty());
             }
-            "/export" if tokens.len() == 1 => {
-                return Ok(CommandOutput::message(self.export_all()));
-            }
-            "export" if tokens.len() == 1 && self.context.is_empty() => {
-                return Ok(CommandOutput::message(self.export_all()));
+            "/export" | "export"
+                if (tokens[0] == "/export" || self.context.is_empty())
+                    && (tokens.len() == 1
+                        || (tokens.len() == 2
+                            && matches!(
+                                tokens[1].as_str(),
+                                "show-sensitive" | "hide-sensitive" | "compact" | "terse"
+                            ))) =>
+            {
+                let show_sensitive = tokens.get(1).map(String::as_str) == Some("show-sensitive");
+                if show_sensitive && !self.actor_has_policy(actor, openros_auth::Policy::Sensitive)
+                {
+                    return Err("not enough permissions (requires sensitive)".into());
+                }
+                return Ok(CommandOutput::message(
+                    self.export_all_with_options(show_sensitive),
+                ));
             }
             "/ping" | "ping" | "/tool/ping" | "tool/ping" => {
                 return self.exec_ping(&tokens[1..]);
@@ -939,13 +1012,17 @@ impl<B: SystemBackend> Engine<B> {
                     m2_power_action.as_ref(),
                     Some((act, false)) if matches!(act.as_str(), "discover" | "status")
                 );
+                let is_user_mgmt_menu = menu_path == "user"
+                    || menu_path == "user/group"
+                    || menu_path.starts_with("user/");
                 if !is_read_only_verb {
+                    if self.in_event_script && is_user_mgmt_menu {
+                        return Err("user management is not allowed in on-event scripts".into());
+                    }
                     if !self.actor_has_policy(actor, openros_auth::Policy::Write) {
                         return Err("not enough permissions".into());
                     }
-                    if (menu_path == "user"
-                        || menu_path == "user/group"
-                        || menu_path.starts_with("user/"))
+                    if is_user_mgmt_menu
                         && !self.actor_has_policy(actor, openros_auth::Policy::Policy)
                     {
                         return Err("not enough permissions (requires policy)".into());
@@ -10507,6 +10584,13 @@ impl<B: SystemBackend> Engine<B> {
     }
 
     pub fn export_all(&self) -> String {
+        self.export_all_with_options(false)
+    }
+
+    /// Export router configuration as RouterOS `.rsc` commands.
+    /// When `show_sensitive` is `false` (the default), all credential-shaped fields
+    /// (`is_secret_param_key`, `winbox-verifier`, `ssh-hash`) are omitted across every table.
+    pub fn export_all_with_options(&self, show_sensitive: bool) -> String {
         let mut out = String::from("# OpenROS-Rust configuration export\n");
         out.push_str(&format!(
             "/system identity\nset name={}\n",
@@ -10849,7 +10933,13 @@ impl<B: SystemBackend> Engine<B> {
             if let Some(row) = self.backend.list_generic(tbl).into_iter().next() {
                 let parts: Vec<String> = row
                     .iter()
-                    .filter(|(k, v)| !k.starts_with('.') && !v.is_empty())
+                    .filter(|(k, v)| {
+                        !k.starts_with('.')
+                            && !v.is_empty()
+                            && (show_sensitive
+                                || (!is_secret_param_key(k)
+                                    && !matches!(k.as_str(), "winbox-verifier" | "ssh-hash")))
+                    })
                     .map(|(k, v)| format!("{k}={}", quote_rsc(v)))
                     .collect();
                 if !parts.is_empty() {
@@ -10862,6 +10952,7 @@ impl<B: SystemBackend> Engine<B> {
         for (tbl, header) in [
             ("interface/wireguard", "/interface wireguard"),
             ("interface/wireguard/peers", "/interface wireguard peers"),
+            ("interface/lte/apn", "/interface lte apn"),
             ("queue/simple", "/queue simple"),
             ("queue/tree", "/queue tree"),
             ("ipv6/firewall/address-list", "/ipv6 firewall address-list"),
@@ -10886,11 +10977,9 @@ impl<B: SystemBackend> Engine<B> {
                         .filter(|(k, v)| {
                             !k.starts_with('.')
                                 && !v.is_empty()
-                                && !(tbl == "user"
-                                    && matches!(
-                                        k.as_str(),
-                                        "password" | "winbox-verifier" | "ssh-hash"
-                                    ))
+                                && !matches!(k.as_str(), "winbox-verifier" | "ssh-hash")
+                                && !(tbl == "user" && k.as_str() == "password")
+                                && (show_sensitive || !is_secret_param_key(k))
                         })
                         .map(|(k, v)| format!("{k}={}", quote_rsc(v)))
                         .collect();
@@ -11734,16 +11823,24 @@ fn parse_m2_power_config_from_kv(
         };
     }
     if let Some(rp) = kv.get("reset-pulse-ms") {
-        cfg.reset_pulse_ms = rp
+        let v = rp
             .trim()
             .parse::<u64>()
             .map_err(|_| format!("invalid reset-pulse-ms '{rp}'"))?;
+        if v > 5_000 {
+            return Err(format!("reset-pulse-ms {v} exceeds maximum 5000 ms"));
+        }
+        cfg.reset_pulse_ms = v;
     }
     if let Some(sm) = kv.get("settle-ms") {
-        cfg.settle_ms = sm
+        let v = sm
             .trim()
             .parse::<u64>()
             .map_err(|_| format!("invalid settle-ms '{sm}'"))?;
+        if v > 15_000 {
+            return Err(format!("settle-ms {v} exceeds maximum 15000 ms"));
+        }
+        cfg.settle_ms = v;
     }
     if let Some(pr) = parse_bool_flag_opt(kv.get("pci-rescan"))? {
         cfg.pci_rescan = pr;
@@ -16622,5 +16719,135 @@ mod tests {
                 "expected error for invalid duration-ms={bad}"
             );
         }
+    }
+
+    #[test]
+    fn event_script_guard_blocks_abbreviated_and_context_user_mutations() {
+        let mut engine = Engine::new(MockBackend::new());
+        let mut ctx = Vec::new();
+
+        // Direct, prefix-abbreviated, and context-switched /user mutations all fail inside event scripts
+        assert!(
+            engine
+                .execute_in_event_script(
+                    &mut ctx,
+                    "/us add name=e1 group=full password=pw",
+                    "admin"
+                )
+                .is_err()
+        );
+        assert!(
+            engine
+                .execute_in_event_script(&mut ctx, "/user group add name=g1 policy=full", "admin")
+                .is_err()
+        );
+        let ctx_res = engine.with_event_script_guard(|e| {
+            let mut sc = Vec::new();
+            e.execute_in_context(&mut sc, "/user", "admin").unwrap();
+            e.execute_in_context(&mut sc, "add name=e2 group=full password=pw", "admin")
+        });
+        assert!(
+            ctx_res.is_err(),
+            "context-switched `/user; add ...` must be blocked inside event scripts"
+        );
+        // Non-user commands still work inside event scripts
+        engine
+            .execute_in_event_script(&mut ctx, "/system identity set name=SchedOK", "admin")
+            .unwrap();
+        assert_eq!(engine.identity(), "SchedOK");
+        // And normal user mutations still work outside event scripts
+        engine
+            .execute("/user add name=normal group=read password=pw", "admin")
+            .unwrap();
+    }
+
+    #[test]
+    fn export_redacts_secrets_by_default_and_gates_show_sensitive() {
+        let mut engine = Engine::new(MockBackend::new());
+        engine
+            .execute("/user add name=viewer group=read password=pw", "admin")
+            .unwrap();
+        engine
+            .execute("/user add name=ops group=write password=pw", "admin")
+            .unwrap();
+
+        let mut wg = BTreeMap::new();
+        wg.insert("name".into(), "wg0".into());
+        wg.insert("private-key".into(), "SUPER_SECRET_WG_PRIVKEY_123".into());
+        engine.add_generic_entry("interface/wireguard", wg).unwrap();
+
+        let mut peer = BTreeMap::new();
+        peer.insert("interface".into(), "wg0".into());
+        peer.insert("preshared-key".into(), "SUPER_SECRET_WG_PSK_456".into());
+        engine
+            .add_generic_entry("interface/wireguard/peers", peer)
+            .unwrap();
+
+        engine
+            .execute(
+                "/interface lte apn add name=corp apn=corp.net user=u1 password=LTE_APN_SECRET_789",
+                "admin",
+            )
+            .unwrap();
+
+        let def_exp = engine.execute("/export", "viewer").unwrap().text;
+        assert!(!def_exp.contains("SUPER_SECRET_WG_PRIVKEY_123"));
+        assert!(!def_exp.contains("SUPER_SECRET_WG_PSK_456"));
+        assert!(!def_exp.contains("LTE_APN_SECRET_789"));
+
+        // Neither `read` nor `write` holds Policy::Sensitive
+        assert!(engine.execute("/export show-sensitive", "viewer").is_err());
+        assert!(engine.execute("/export show-sensitive", "ops").is_err());
+
+        // `admin` (full) holds Policy::Sensitive
+        let sens_exp = engine
+            .execute("/export show-sensitive", "admin")
+            .unwrap()
+            .text;
+        assert!(sens_exp.contains("SUPER_SECRET_WG_PRIVKEY_123"));
+        assert!(sens_exp.contains("SUPER_SECRET_WG_PSK_456"));
+        assert!(sens_exp.contains("LTE_APN_SECRET_789"));
+    }
+
+    #[test]
+    fn generic_singleton_hashes_user_password_and_m2_power_caps_delays() {
+        let mut engine = Engine::new(MockBackend::new());
+        let mut u = BTreeMap::new();
+        u.insert("name".into(), "admin".into());
+        u.insert("group".into(), "full".into());
+        u.insert("password".into(), "PlainTextShouldHash!".into());
+        engine.set_generic_singleton("user", u).unwrap();
+        let stored = engine.backend().list_generic("user");
+        let pw = stored[0].get("password").unwrap();
+        assert_ne!(pw, "PlainTextShouldHash!");
+        assert!(openros_auth::is_stored_password_hash(pw));
+
+        // set_generic_entry_as rejects self-group change
+        let uid = stored[0].get(".id").cloned().unwrap();
+        let mut patch = BTreeMap::new();
+        patch.insert("group".into(), "read".into());
+        assert!(
+            engine
+                .set_generic_entry_as("user", &uid, patch, "admin")
+                .is_err()
+        );
+
+        // M.2 power bounds enforced (<= 5000 ms reset pulse, <= 15000 ms settle)
+        assert!(
+            engine
+                .execute(
+                    "/system i2c m2-power action=save bus=0 address=0x20 reset-pulse-ms=5001",
+                    "admin"
+                )
+                .is_err()
+        );
+        assert!(
+            engine
+                .execute(
+                    "/system i2c m2-power action=save bus=0 address=0x20 settle-ms=15001",
+                    "admin"
+                )
+                .is_err()
+        );
     }
 }

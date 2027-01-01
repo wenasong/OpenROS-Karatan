@@ -40,8 +40,17 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
+base_disk_name() {
+    b="$(basename "$(readlink -f "$1" 2>/dev/null || echo "$1")")"
+    case "$b" in
+        nvme*p[0-9]*|mmcblk*p[0-9]*) echo "${b%p*}" ;;
+        *) echo "$b" | sed 's/[0-9]*$//' ;;
+    esac
+}
+
 BOOT_DEV="$(cat /run/openros-boot-dev 2>/dev/null || true)"
-BOOT_BASE="$(basename "$BOOT_DEV" | sed 's/p[0-9]*$//; s/[0-9]*$//')"
+BOOT_BASE=""
+[ -n "$BOOT_DEV" ] && BOOT_BASE="$(base_disk_name "$BOOT_DEV")"
 
 [ -f /mnt/iso/boot/vmlinuz ] && [ -f /mnt/iso/boot/initramfs.cpio.xz ] && [ -f /mnt/iso/boot/system.sqfs ] || {
     echo "ERROR: Live boot source files missing under /mnt/iso/boot/." >&2
@@ -59,7 +68,7 @@ CANDIDATES=""
 for blk in /sys/block/nvme* /sys/block/sd*; do
     [ -d "$blk" ] || continue
     name="$(basename "$blk")"
-    [ "$name" = "$BOOT_BASE" ] && continue
+    [ -n "$BOOT_BASE" ] && [ "$name" = "$BOOT_BASE" ] && continue
     sectors="$(cat "$blk/size" 2>/dev/null || echo 0)"
     [ "$sectors" -ge 368640 ] || continue # >= 180 MiB
     gib="$(( sectors / 2097152 ))"
@@ -94,10 +103,16 @@ if [ -z "$TARGET_DISK" ]; then
     TARGET_DISK="$ans"
 fi
 
-[ -b "$TARGET_DISK" ] || { echo "ERROR: '$TARGET_DISK' is not a block device." >&2; exit 1; }
-TARGET_BASE="$(basename "$TARGET_DISK")"
+TARGET_REAL="$(readlink -f "$TARGET_DISK" 2>/dev/null || echo "$TARGET_DISK")"
+[ -b "$TARGET_REAL" ] || { echo "ERROR: '$TARGET_DISK' is not a block device." >&2; exit 1; }
+TARGET_DISK="$TARGET_REAL"
+TARGET_BASE="$(base_disk_name "$TARGET_DISK")"
 if [ -n "$BOOT_BASE" ] && [ "$TARGET_BASE" = "$BOOT_BASE" ]; then
-    echo "ERROR: Refusing to overwrite active boot device $TARGET_DISK." >&2
+    echo "ERROR: Refusing to overwrite active boot device $TARGET_DISK ($BOOT_DEV)." >&2
+    exit 1
+fi
+if awk -v b="$TARGET_BASE" '$1 ~ ("^/dev/" b "(p?[0-9]+)?$") { found=1 } END { exit !found }' /proc/mounts 2>/dev/null; then
+    echo "ERROR: Refusing to overwrite $TARGET_DISK because one or more partitions are currently mounted." >&2
     exit 1
 fi
 
