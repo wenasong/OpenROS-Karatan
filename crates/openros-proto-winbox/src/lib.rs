@@ -2108,10 +2108,11 @@ fn dispatch_unmasked<B: SystemBackend + 'static>(
             engine,
             capsman::WIFI_DATAPATH,
         )],
-        // Users ([13, 1]), Groups ([13, 2]), Policies ([13, 3])
+        // Users ([13, 1]), Groups ([13, 2]), Policies ([13, 3]), Skins ([13, 8])
         ([13, 1], _) => vec![handle_users(session, msg, cmd, engine)],
-        ([13, 2], STD_LIST) => vec![handle_user_groups(msg, engine)],
+        ([13, 2], _) => vec![handle_user_groups(session, msg, cmd, engine)],
         ([13, 3], STD_LIST) => vec![handle_user_policies(msg)],
+        ([13, 8], STD_LIST) => vec![handle_user_skins(msg)],
         // Tools -> RoMON: Ports ([127, 1]), Settings & Ping ([127, 2]), Discovery ([127, 4])
         ([127, 1], _) => vec![windows::handle_romon_ports(session, msg, cmd, engine)],
         ([127, 2], _) => vec![windows::handle_romon_settings_and_ping(
@@ -2892,52 +2893,184 @@ fn handle_users<B: SystemBackend>(
     }
 }
 
+const USER_POLICY_NAMES: [&str; 17] = [
+    "local",
+    "telnet",
+    "ssh",
+    "ftp",
+    "reboot",
+    "read",
+    "write",
+    "policy",
+    "test",
+    "winbox",
+    "password",
+    "web",
+    "sniff",
+    "sensitive",
+    "api",
+    "romon",
+    "rest-api",
+];
+const USER_POLICY_ALL: u32 = (1 << USER_POLICY_NAMES.len()) - 1;
+
+fn user_policy_bitmask(policy: &str) -> u32 {
+    let selected: Vec<&str> = policy
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    USER_POLICY_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| selected.iter().any(|p| p.eq_ignore_ascii_case(name)))
+        .fold(0u32, |bits, (idx, _)| bits | (1u32 << idx))
+}
+
+fn user_policy_names_from_bits(bits: u32) -> String {
+    USER_POLICY_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| bits & (1u32 << idx) != 0)
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn ros_quote(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn encode_user_group_obj(r: &BTreeMap<String, String>, fallback_id: u32) -> M2Message {
+    let mut o = M2Message::new();
+    let id = r
+        .get(".id")
+        .map(|s| stable_obj_id(s))
+        .unwrap_or(fallback_id);
+    let name = r.get("name").map(String::as_str).unwrap_or("");
+    let policy = r.get("policy").map(String::as_str).unwrap_or("");
+    o.add_u32(STD_ID, id);
+    o.add_string(STD_NAME, name);
+    o.add_string(0x01, name);
+    let selected = user_policy_bitmask(policy);
+    o.add_u32(0x02, selected);
+    // WinBox's set field encodes the unselected mask in the maskid slot.
+    o.add_u32(0x03, USER_POLICY_ALL & !selected);
+    // Skin dropdown values are served by [13,8]; default skin id is 0.
+    o.add_u32(0x05, 0);
+    if let Some(c) = r.get("comment")
+        && !c.is_empty()
+    {
+        o.add_string(STD_COMMENT, c);
+    }
+    o
+}
+
 fn handle_user_groups<B: SystemBackend>(
+    session: &SessionState,
     msg: &M2Message,
+    cmd: u32,
     engine: &Arc<Mutex<Engine<B>>>,
 ) -> M2Message {
-    let rows = {
-        let guard = engine.lock().expect("engine mutex poisoned");
-        guard.backend().list_generic("user/group")
-    };
-    let mut objs = Vec::new();
-    for (idx, r) in rows.iter().enumerate() {
-        let mut o = M2Message::new();
-        let id = r
-            .get(".id")
-            .map(|s| stable_obj_id(s))
-            .unwrap_or((idx + 1) as u32);
-        let name = r.get("name").map(String::as_str).unwrap_or("");
-        o.add_u32(STD_ID, id);
-        o.add_string(STD_NAME, name);
-        o.add_string(0x01, name);
-        objs.push(o);
+    match cmd {
+        STD_LIST => {
+            let rows = {
+                let guard = engine.lock().expect("engine mutex poisoned");
+                guard.backend().list_generic("user/group")
+            };
+            let objs = rows
+                .iter()
+                .enumerate()
+                .map(|(idx, r)| encode_user_group_obj(r, (idx + 1) as u32))
+                .collect();
+            list_reply(msg, objs)
+        }
+        STD_GET => {
+            let Some(id) = msg.get_u32(STD_ID) else {
+                return base_reply(msg);
+            };
+            let rows = {
+                let guard = engine.lock().expect("engine mutex poisoned");
+                guard.backend().list_generic("user/group")
+            };
+            let found = rows.iter().enumerate().find(|(idx, r)| {
+                r.get(".id")
+                    .map(|s| stable_obj_id(s))
+                    .unwrap_or((*idx + 1) as u32)
+                    == id
+            });
+            let Some((idx, row)) = found else {
+                return error_reply(msg, ERR_NO_ITEM, "User group not found");
+            };
+            let mut rep = base_reply(msg);
+            for (k, v) in encode_user_group_obj(row, (idx + 1) as u32).fields {
+                rep.fields.push((k, v));
+            }
+            rep
+        }
+        STD_ADD => {
+            let Some(name) = msg
+                .get_text(0x01)
+                .or_else(|| msg.get_text(STD_NAME))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                return error_reply(msg, ERR_FAILED, "Missing group name");
+            };
+            let policy = if let Some(text) = msg
+                .get_text(0x02)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                text
+            } else {
+                let bits = match msg.get_u32(0x03) {
+                    Some(unselected) => USER_POLICY_ALL & !unselected,
+                    None => msg.get_u32(0x02).unwrap_or(0),
+                };
+                user_policy_names_from_bits(bits)
+            };
+            if policy.is_empty() {
+                return error_reply(msg, ERR_FAILED, "Missing group policies");
+            }
+            let comment = msg.get_text(STD_COMMENT).unwrap_or_default();
+            let command = format!(
+                "/user group add name=\"{}\" policy=\"{}\" comment=\"{}\"",
+                ros_quote(&name),
+                ros_quote(&policy),
+                ros_quote(&comment)
+            );
+            let mut guard = engine.lock().expect("engine mutex poisoned");
+            match guard.execute(&command, &session.username) {
+                Ok(out) => {
+                    let raw_id = out
+                        .rows
+                        .first()
+                        .and_then(|r| r.get("ret"))
+                        .cloned()
+                        .unwrap_or_else(|| "*G".into());
+                    let mut rep = base_reply(msg);
+                    rep.add_u32(STD_ID, stable_obj_id(&raw_id));
+                    rep
+                }
+                Err(e) => error_reply(msg, ERR_FAILED, &e),
+            }
+        }
+        _ => error_reply(msg, ERR_UNSUPPORTED, "Unsupported user group command"),
     }
-    list_reply(msg, objs)
+}
+
+fn handle_user_skins(msg: &M2Message) -> M2Message {
+    let mut o = M2Message::new();
+    o.add_u32(STD_ID, 0);
+    o.add_string(STD_NAME, "default");
+    o.add_string(0x01, "default");
+    list_reply(msg, vec![o])
 }
 
 fn handle_user_policies(msg: &M2Message) -> M2Message {
-    let names = [
-        "local",
-        "telnet",
-        "ssh",
-        "ftp",
-        "reboot",
-        "read",
-        "write",
-        "policy",
-        "test",
-        "winbox",
-        "password",
-        "web",
-        "sniff",
-        "sensitive",
-        "api",
-        "romon",
-        "rest-api",
-    ];
     let mut objs = Vec::new();
-    for (idx, name) in names.iter().enumerate() {
+    for (idx, name) in USER_POLICY_NAMES.iter().enumerate() {
         let mut o = M2Message::new();
         o.add_u32(STD_ID, idx as u32);
         o.add_string(0x02, *name);
@@ -10310,6 +10443,95 @@ mod advertised_command_tests {
                     rep[0].get_text(SYS_ERRSTR)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn user_group_add_decodes_winbox_inverted_policy_mask() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let mut session = SessionState::new("admin".into());
+        let mut req = M2Message::new();
+        req.add_u32_array(SYS_TO, vec![13, 2]);
+        req.add_u32(SYS_CMD, STD_ADD);
+        req.add_string(0x01, "group1");
+        req.add_u32(0x03, USER_POLICY_ALL & !(1u32 << 5)); // all unselected except "read"
+        req.add_u32(0x05, 0);
+        let rep = dispatch_message(&mut session, &req, &engine);
+        assert!(
+            rep[0]
+                .fields
+                .iter()
+                .any(|(k, v)| *k == STD_ID && matches!(v, crate::m2::M2Value::U32(_))),
+            "ADD must return the new group id"
+        );
+        let rows = engine.lock().unwrap().backend().list_generic("user/group");
+        let created = rows
+            .iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("group1"));
+        assert_eq!(
+            created.and_then(|r| r.get("policy")).map(String::as_str),
+            Some("read")
+        );
+    }
+
+    #[test]
+    fn user_skins_list_returns_default_skin() {
+        let mut session = SessionState::new("admin".into());
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let mut req = M2Message::new();
+        req.add_u32_array(SYS_TO, vec![13, 8]);
+        req.add_u32(SYS_CMD, STD_LIST);
+        let rep = dispatch_message(&mut session, &req, &engine);
+        let skins = rep[0].fields.iter().find_map(|(k, v)| match v {
+            crate::m2::M2Value::MsgArray(arr) if *k == (STD_OBJECTS & 0x00FF_FFFF) => Some(arr),
+            _ => None,
+        });
+        let name = skins
+            .and_then(|arr| arr.first())
+            .and_then(|m| m.get_text(STD_NAME));
+        assert_eq!(name.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn user_group_get_returns_flat_fields() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let raw_id = engine
+            .lock()
+            .unwrap()
+            .execute("/user group add name=group1 policy=read", "admin")
+            .unwrap()
+            .rows
+            .first()
+            .and_then(|r| r.get("ret"))
+            .cloned()
+            .expect("engine returns group id");
+        let mut session = SessionState::new("admin".into());
+        let mut req = M2Message::new();
+        req.add_u32_array(SYS_TO, vec![13, 2]);
+        req.add_u32(SYS_CMD, STD_GET);
+        req.add_u32(STD_ID, stable_obj_id(&raw_id));
+        let rep = dispatch_message(&mut session, &req, &engine);
+        assert_eq!(rep[0].get_u32(SYS_ERRNO), None);
+        assert_eq!(rep[0].get_text(STD_NAME).as_deref(), Some("group1"));
+        assert_eq!(rep[0].get_u32(0x02), Some(1u32 << 5));
+        assert_eq!(rep[0].get_u32(0x03), Some(USER_POLICY_ALL & !(1u32 << 5)));
+        assert_eq!(rep[0].get_u32(0x05), Some(0));
+    }
+
+    #[test]
+    fn user_group_unsupported_commands_return_error() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let mut session = SessionState::new("admin".into());
+        for cmd in [STD_SET, STD_REMOVE] {
+            let mut req = M2Message::new();
+            req.add_u32_array(SYS_TO, vec![13, 2]);
+            req.add_u32(SYS_CMD, cmd);
+            let rep = dispatch_message(&mut session, &req, &engine);
+            assert_eq!(
+                rep[0].get_u32(SYS_ERRNO),
+                Some(ERR_UNSUPPORTED),
+                "command 0x{cmd:x} must not silently succeed"
+            );
         }
     }
 }
