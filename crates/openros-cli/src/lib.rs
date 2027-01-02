@@ -119,6 +119,9 @@ pub fn format_colored_candidate(candidate: &str) -> String {
             | "monitor"
             | "fcc-unlock"
             | "m2-power-on"
+            | "up"
+            | "down"
+            | "logout"
     ) {
         format!("{MAGENTA_BOLD}{candidate}{RESET}")
     } else {
@@ -1138,6 +1141,27 @@ fn parameters_for(menu: &MenuSpec, verb: &str) -> Vec<&'static str> {
             "use-peer-dns",
             "add-default-route",
         ],
+        ("interface/tailscale", "set" | "up") => vec![
+            "enabled",
+            "mode",
+            "hostname",
+            "login-server",
+            "auth-key",
+            "advertise-exit-node",
+            "use-exit-node",
+            "exit-node-allow-lan",
+            "advertise-routes",
+            "accept-routes",
+            "accept-dns",
+            "snat-subnet-routes",
+            "ssh",
+            "shields-up",
+            "state-dir",
+            "socket-path",
+        ],
+        ("interface/tailscale/funnel", "add" | "set") => vec![
+            "name", "funnel", "protocol", "port", "path", "target", "disabled", "comment",
+        ],
         ("user", "add" | "set") => vec!["name", "group", "password", "disabled", "comment"],
         ("user/group", "add" | "set") => vec!["name", "policy", "comment"],
         ("tool/ping", _) => vec![
@@ -1217,6 +1241,33 @@ fn values_for(menu_path: &str, key: &str, interfaces: &[String]) -> Vec<String> 
         }
         "authentication" if menu_path == "interface/lte/apn" => {
             vec!["chap".into(), "none".into(), "pap".into()]
+        }
+        "mode" if menu_path == "interface/tailscale" => vec![
+            "connector".into(),
+            "exit-node".into(),
+            "exit-node+funnel".into(),
+            "funnel".into(),
+        ],
+        "protocol" if menu_path == "interface/tailscale/funnel" => vec![
+            "http".into(),
+            "https".into(),
+            "tcp".into(),
+            "tls-terminated-tcp".into(),
+        ],
+        "port" if menu_path == "interface/tailscale/funnel" => {
+            vec!["10000".into(), "443".into(), "8443".into()]
+        }
+        "funnel"
+        | "advertise-exit-node"
+        | "exit-node-allow-lan"
+        | "accept-routes"
+        | "accept-dns"
+        | "snat-subnet-routes"
+        | "ssh"
+        | "shields-up"
+            if menu_path.starts_with("interface/tailscale") =>
+        {
+            vec!["yes".into(), "no".into()]
         }
         "kind" if menu_path == "queue/type" => vec![
             "bfifo".into(),
@@ -2264,6 +2315,23 @@ mod tests {
             apn_ips,
             vec!["ipv4".to_string(), "ipv4v6".to_string(), "ipv6".to_string()]
         );
+
+        // Tailscale Connector & Funnel tab completion
+        let (_, ts_modes) =
+            complete_line_with_context("/interface/tailscale set mode=", &[], &ifaces);
+        assert_eq!(
+            ts_modes,
+            vec![
+                "connector".to_string(),
+                "exit-node".to_string(),
+                "exit-node+funnel".to_string(),
+                "funnel".to_string(),
+            ]
+        );
+        let (_, ts_protos) =
+            complete_line_with_context("/interface/tailscale/funnel add protocol=", &[], &ifaces);
+        assert!(ts_protos.contains(&"https".to_string()));
+        assert!(ts_protos.contains(&"tls-terminated-tcp".to_string()));
 
         // Syntax highlighting applies ANSI colors to menus, verbs, params, and invalid tokens
         let hi = highlight_routeros_line("/ip/address add interface=ether1", &[]);

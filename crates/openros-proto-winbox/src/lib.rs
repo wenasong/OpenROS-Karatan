@@ -12,6 +12,7 @@ pub mod ipsec;
 pub mod m2;
 pub mod routing_mpls;
 mod secrets;
+pub mod tailscale;
 pub mod transport;
 mod windows;
 
@@ -1676,7 +1677,15 @@ fn dispatch_unmasked<B: SystemBackend + 'static>(
             let has_write = guard.actor_has_policy(&session.username, openros_auth::Policy::Write);
             let needs_policy = matches!(
                 to,
-                [13, 1] | [13, 2] | [146] | [146, 1] | [146, 2] | [146, 3] | [146, 4] | [146, 5]
+                [13, 1]
+                    | [13, 2]
+                    | [146]
+                    | [146, 1]
+                    | [146, 2]
+                    | [146, 3]
+                    | [146, 4]
+                    | [146, 5]
+                    | [148, 2]
             );
             // System > Packages and its update window change software; checking for a
             // new version ([24, 24] command 4) stays open.
@@ -1776,6 +1785,12 @@ fn dispatch_unmasked<B: SystemBackend + 'static>(
         ([31, 1], _) => vec![extra_packages::handle_ipv6_nd_interfaces(msg, cmd, engine)],
         ([31, 2], _) => vec![extra_packages::handle_ipv6_nd_prefixes(msg, cmd, engine)],
         ([31, 4], _) => vec![extra_packages::handle_ipv6_nd_settings(msg, cmd, engine)],
+        // Tailscale Connector ([148, 1]), Funnel / Serve ([148, 2]), Live Peers ([148, 3])
+        ([148, 1], _) => vec![tailscale::handle_tailscale_connector(
+            session, msg, cmd, engine,
+        )],
+        ([148, 2], _) => vec![tailscale::handle_tailscale_funnel(msg, cmd, engine)],
+        ([148, 3], _) => vec![tailscale::handle_tailscale_peers(msg, cmd, engine)],
         // Quick Set modes
         ([120], 5) => {
             let mut rep = base_reply(msg);
@@ -6064,6 +6079,7 @@ const GUI_MODULES: &[(&str, &[u8])] = &[
     ("advtool", include_bytes!("gui/advtool.jg.gz")),
     ("dude", include_bytes!("gui/dude.jg.gz")),
     ("container", include_bytes!("gui/container.jg.gz")),
+    ("tailscale", include_bytes!("gui/tailscale.jg.gz")),
 ];
 
 fn gui_files() -> &'static BTreeMap<String, Vec<u8>> {
