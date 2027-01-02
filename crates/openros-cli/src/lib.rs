@@ -543,14 +543,26 @@ fn child_segments(path_parts: &[String]) -> Vec<String> {
             out.insert(segs[path_parts.len()].to_string());
         }
     }
+    if path_parts.len() == 1 && path_parts[0] == "tool" {
+        out.insert("iperf3".to_string());
+    }
     out.into_iter().collect()
 }
 
-/// Verbs to offer on `path`: core `MENUS` first, then schema-only menus OpenROS implements.
-fn menu_verbs(path: &str) -> Option<&'static [&'static str]> {
-    openros_model::find_menu(path)
-        .map(|m| m.verbs)
-        .or_else(|| openros_model::schema::schema_menu_verbs(path))
+/// Verbs to offer on `path`: core `MENUS` first, then schema-only menus OpenROS implements,
+/// then any menu present in the embedded RouterOS 7.24.8 schema.
+fn menu_verbs(path: &str) -> Option<Vec<&'static str>> {
+    if let Some(m) = openros_model::find_menu(path) {
+        return Some(m.verbs.to_vec());
+    }
+    if let Some(v) = openros_model::schema::schema_menu_verbs(path) {
+        return Some(v.to_vec());
+    }
+    let schema = openros_model::schema::RouterOsSchema::embedded_7248();
+    if schema.has_menu(path) {
+        return Some(schema.verbs_for(path));
+    }
+    None
 }
 
 /// Suggest menu- and verb-specific `key=` parameter names.
@@ -1173,9 +1185,90 @@ fn parameters_for(menu: &MenuSpec, verb: &str) -> Vec<&'static str> {
             "do-not-fragment",
         ],
         ("tool/traceroute", _) => vec!["address", "max-hops", "interface"],
+        ("tool/iperf3", _) => vec![
+            "server",
+            "address",
+            "port",
+            "time",
+            "duration",
+            "udp",
+            "reverse",
+            "parallel",
+            "bandwidth",
+        ],
         (_, "comment") => vec!["comment", "numbers"],
         (_, "remove" | "enable" | "disable" | "renew" | "release") => vec!["numbers"],
         _ => menu.columns.to_vec(),
+    };
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// Bare flag tokens (no trailing `=`) valid for `print` and `export`.
+const PRINT_FLAGS: &[&str] = &[
+    "brief",
+    "count-only",
+    "detail",
+    "follow",
+    "show-ids",
+    "terse",
+    "where",
+    "without-paging",
+];
+const PRINT_KV_PARAMS: &[&str] = &["file", "interval", "proplist"];
+
+const EXPORT_FLAGS: &[&str] = &[
+    "compact",
+    "hide-sensitive",
+    "show-sensitive",
+    "terse",
+    "verbose",
+];
+const EXPORT_KV_PARAMS: &[&str] = &["file"];
+
+/// Suggest `key=` parameter names for either a core [`MenuSpec`] or any schema-only menu.
+fn parameters_for_path(
+    menu: Option<&MenuSpec>,
+    menu_path: &str,
+    verb: &str,
+) -> Vec<&'static str> {
+    if let Some(m) = menu {
+        let mut keys = parameters_for(m, verb);
+        if keys.is_empty() {
+            let schema = openros_model::schema::RouterOsSchema::embedded_7248();
+            keys = schema.properties_for(menu_path);
+            keys.sort_unstable();
+            keys.dedup();
+        }
+        return keys;
+    }
+    let schema = openros_model::schema::RouterOsSchema::embedded_7248();
+    let mut keys = match (menu_path, verb) {
+        ("tool/iperf3", _) => vec![
+            "server",
+            "address",
+            "port",
+            "time",
+            "duration",
+            "udp",
+            "reverse",
+            "parallel",
+            "bandwidth",
+        ],
+        (_, "comment") => vec!["comment", "numbers"],
+        (_, "remove" | "enable" | "disable" | "renew" | "release") => vec!["numbers"],
+        _ if schema.has_menu(menu_path) => {
+            let props = schema.properties_for(menu_path);
+            if !props.is_empty() {
+                props
+            } else if verb == "set" {
+                vec!["numbers", "name", "disabled", "comment"]
+            } else {
+                vec!["name", "disabled", "comment"]
+            }
+        }
+        _ => Vec::new(),
     };
     keys.sort_unstable();
     keys.dedup();
@@ -1196,7 +1289,14 @@ fn values_for(menu_path: &str, key: &str, interfaces: &[String]) -> Vec<String> 
         | "active-low"
         | "pci-rescan"
         | "persist"
-        | "auto-fcc-unlock" => {
+        | "auto-fcc-unlock"
+        | "verbose"
+        | "udp"
+        | "reverse"
+        | "fib"
+        | "passthrough"
+        | "log"
+        | "do-not-fragment" => {
             vec!["yes".into(), "no".into()]
         }
         "protocol-mode" if menu_path == "interface/bridge" => {
@@ -1406,7 +1506,7 @@ pub fn complete_line_with_context(
             if cands.is_empty()
                 && let Some(verbs) = menu_verbs(&path_parts.join("/"))
             {
-                for &v in verbs {
+                for v in verbs {
                     if v.starts_with(seg_prefix) {
                         cands.push(v.to_string());
                     }
@@ -1439,6 +1539,8 @@ pub fn complete_line_with_context(
     let mut path_parts: Vec<String> = Vec::new();
     let mut verb: Option<&'static str> = None;
     let mut used_keys: BTreeSet<String> = BTreeSet::new();
+    let mut used_flags: BTreeSet<String> = BTreeSet::new();
+    let mut after_where = false;
 
     if let Some(&first) = before_tokens.first() {
         if !first.starts_with('/') {
@@ -1446,7 +1548,10 @@ pub fn complete_line_with_context(
         }
         let mut stream: Vec<&str> = Vec::new();
         for (i, &tok) in before_tokens.iter().enumerate() {
-            if i == 0 && (tok.starts_with('/') || tok.contains('/')) {
+            if tok.contains('/') && !tok.contains('=') {
+                if i == 0 && tok.starts_with('/') {
+                    path_parts.clear();
+                }
                 for seg in tok
                     .trim_start_matches('/')
                     .split('/')
@@ -1465,6 +1570,8 @@ pub fn complete_line_with_context(
             for &tok in stream.iter().skip(1) {
                 if let Some((k, _)) = tok.split_once('=') {
                     used_keys.insert(k.to_string());
+                } else {
+                    used_flags.insert(tok.to_string());
                 }
             }
         } else if matches!(stream.first().copied(), Some("traceroute"))
@@ -1475,6 +1582,42 @@ pub fn complete_line_with_context(
             for &tok in stream.iter().skip(1) {
                 if let Some((k, _)) = tok.split_once('=') {
                     used_keys.insert(k.to_string());
+                } else {
+                    used_flags.insert(tok.to_string());
+                }
+            }
+        } else if matches!(stream.first().copied(), Some("iperf3"))
+            && (first == "/iperf3" || first == "iperf3")
+        {
+            path_parts = vec!["tool".into(), "iperf3".into()];
+            verb = Some("run");
+            for &tok in stream.iter().skip(1) {
+                if let Some((k, _)) = tok.split_once('=') {
+                    used_keys.insert(k.to_string());
+                } else {
+                    used_flags.insert(tok.to_string());
+                }
+            }
+        } else if matches!(stream.first().copied(), Some("export"))
+            && (first == "/export" || first == "export")
+        {
+            verb = Some("export");
+            for &tok in stream.iter().skip(1) {
+                if let Some((k, _)) = tok.split_once('=') {
+                    used_keys.insert(k.to_string());
+                } else {
+                    used_flags.insert(tok.to_string());
+                }
+            }
+        } else if matches!(stream.first().copied(), Some("import"))
+            && (first == "/import" || first == "import")
+        {
+            verb = Some("import");
+            for &tok in stream.iter().skip(1) {
+                if let Some((k, _)) = tok.split_once('=') {
+                    used_keys.insert(k.to_string());
+                } else {
+                    used_flags.insert(tok.to_string());
                 }
             }
         } else {
@@ -1484,13 +1627,21 @@ pub fn complete_line_with_context(
                     continue;
                 }
                 if verb.is_some() {
+                    if tok == "where" {
+                        after_where = true;
+                    }
+                    used_flags.insert(tok.to_string());
+                    continue;
+                }
+                if tok == "export" {
+                    verb = Some("export");
                     continue;
                 }
                 let cur_path = path_parts.join("/");
                 let kids = child_segments(&path_parts);
                 let kid_refs: Vec<&str> = kids.iter().map(String::as_str).collect();
                 if let Some(verbs) = menu_verbs(&cur_path)
-                    && let Ok(v) = resolve_prefix(tok, verbs)
+                    && let Ok(v) = resolve_prefix(tok, &verbs)
                     && !kid_refs.contains(&tok)
                 {
                     verb = Some(v);
@@ -1498,11 +1649,48 @@ pub fn complete_line_with_context(
                 }
                 if let Ok(seg) = resolve_prefix(tok, &kid_refs) {
                     path_parts.push(seg.to_string());
+                    if matches!(
+                        path_parts.join("/").as_str(),
+                        "tool/ping" | "tool/traceroute" | "tool/iperf3"
+                    ) {
+                        verb = Some("run");
+                    }
                 }
             }
         }
     } else {
         path_parts.extend(context.iter().cloned());
+    }
+
+    // Handle slash-delimited `prefix` at any token position before a verb (e.g. `/ip firewall/na`)
+    if verb.is_none() && prefix.contains('/') && !prefix.contains('=') {
+        let is_abs = prefix.starts_with('/');
+        let base: Vec<String> = if is_abs { Vec::new() } else { path_parts.clone() };
+        let body = if is_abs { &prefix[1..] } else { prefix };
+        if let Some(last_slash) = body.rfind('/') {
+            let parent_str = &body[..last_slash];
+            let seg_prefix = &body[last_slash + 1..];
+            let sub_parts = resolve_slash_chain(&base, parent_str);
+            let replace_start = token_start + usize::from(is_abs) + last_slash + 1;
+            let mut cands = Vec::new();
+            for kid in child_segments(&sub_parts) {
+                if kid.starts_with(seg_prefix) {
+                    cands.push(kid);
+                }
+            }
+            if cands.is_empty()
+                && let Some(verbs) = menu_verbs(&sub_parts.join("/"))
+            {
+                for v in verbs {
+                    if v.starts_with(seg_prefix) {
+                        cands.push(v.to_string());
+                    }
+                }
+            }
+            cands.sort();
+            cands.dedup();
+            return (replace_start, cands);
+        }
     }
 
     let resolved_path = path_parts.join("/");
@@ -1519,15 +1707,66 @@ pub fn complete_line_with_context(
         return (eq_pos, cands);
     }
 
-    // Case 2: A verb is already present -> complete parameter names (`key=`)
-    if let (Some(menu), Some(v)) = (resolved_menu, verb) {
-        let mut cands: Vec<String> = parameters_for(menu, v)
-            .into_iter()
-            .filter(|k| !used_keys.contains(*k) && k.starts_with(prefix))
-            .map(|k| format!("{k}="))
-            .collect();
-        cands.sort();
-        return (token_start, cands);
+    // Case 2: A verb is already present -> complete flags and/or parameter names (`key=`)
+    if let Some(v) = verb {
+        let mut cands: Vec<String> = Vec::new();
+        match v {
+            "export" => {
+                for &f in EXPORT_FLAGS {
+                    if !used_flags.contains(f) && f.starts_with(prefix) {
+                        cands.push(f.to_string());
+                    }
+                }
+                for &k in EXPORT_KV_PARAMS {
+                    if !used_keys.contains(k) && k.starts_with(prefix) {
+                        cands.push(format!("{k}="));
+                    }
+                }
+                cands.sort();
+                cands.dedup();
+                return (token_start, cands);
+            }
+            "import" => {
+                for k in ["file-name", "verbose"] {
+                    if !used_keys.contains(k) && k.starts_with(prefix) {
+                        cands.push(format!("{k}="));
+                    }
+                }
+                cands.sort();
+                return (token_start, cands);
+            }
+            "print" if !after_where => {
+                for &f in PRINT_FLAGS {
+                    if !used_flags.contains(f) && f.starts_with(prefix) {
+                        cands.push(f.to_string());
+                    }
+                }
+                for &k in PRINT_KV_PARAMS {
+                    if !used_keys.contains(k) && k.starts_with(prefix) {
+                        cands.push(format!("{k}="));
+                    }
+                }
+                cands.sort();
+                cands.dedup();
+                return (token_start, cands);
+            }
+            _ => {
+                let effective_verb = if after_where { "add" } else { v };
+                for k in parameters_for_path(resolved_menu, &resolved_path, effective_verb) {
+                    if !used_keys.contains(k) && k.starts_with(prefix) {
+                        cands.push(format!("{k}="));
+                    }
+                }
+                if !after_where && matches!(v, "remove" | "enable" | "disable" | "set") {
+                    if !used_flags.contains("where") && "where".starts_with(prefix) {
+                        cands.push("where".to_string());
+                    }
+                }
+                cands.sort();
+                cands.dedup();
+                return (token_start, cands);
+            }
+        }
     }
 
     // Case 3: Completing relative child submenus AND/OR verbs of current menu
@@ -1538,11 +1777,18 @@ pub fn complete_line_with_context(
         }
     }
     if let Some(verbs) = menu_verbs(&resolved_path) {
-        for &v in verbs {
+        for v in verbs {
             if v.starts_with(prefix) && !cands.iter().any(|c| c == v) {
                 cands.push(v.to_string());
             }
         }
+    }
+    if !resolved_path.is_empty()
+        && openros_model::schema::schema_menu_verbs(&resolved_path).is_none()
+        && "export".starts_with(prefix)
+        && !cands.iter().any(|c| c == "export")
+    {
+        cands.push("export".to_string());
     }
     if before_tokens.is_empty() && context.is_empty() {
         for &g in GLOBAL_CMDS {
@@ -2340,5 +2586,52 @@ mod tests {
         assert!(hi.contains(GREEN));
         let bad = highlight_routeros_line("/nonexistent", &[]);
         assert!(bad.contains(RED_BOLD));
+    }
+
+    #[test]
+    fn tab_completion_covers_schema_menus_midline_paths_globals_print_and_where() {
+        let ifaces = vec!["ether1".to_string(), "bridge0".to_string()];
+
+        // 1. Schema-only menu verbs & parameter completion (e.g. /routing/bgp/template)
+        let (_, bgp_verbs) = complete_line("/routing/bgp/template ");
+        assert!(bgp_verbs.contains(&"add".to_string()));
+        assert!(bgp_verbs.contains(&"print".to_string()));
+        let (_, bgp_params) = complete_line("/routing/bgp/template add ");
+        assert!(!bgp_params.is_empty());
+        assert!(bgp_params.iter().all(|p| p.ends_with('=')));
+
+        // 2. Mid-line slash path completion (`/ip firewall/na`)
+        let (mid_start, mid_cands) = complete_line("/ip firewall/na");
+        assert_eq!(mid_start, "/ip firewall/".len());
+        assert_eq!(mid_cands, vec!["nat".to_string()]);
+
+        // 3. Global commands: /export, /import, /tool/iperf3, /tool ping
+        let (_, exp_cands) = complete_line("/export ");
+        assert!(exp_cands.contains(&"file=".to_string()));
+        assert!(exp_cands.contains(&"show-sensitive".to_string()));
+        assert!(exp_cands.contains(&"compact".to_string()));
+        let (_, imp_cands) = complete_line("/import ");
+        assert!(imp_cands.contains(&"file-name=".to_string()));
+        assert!(imp_cands.contains(&"verbose=".to_string()));
+        let (_, iperf_cands) = complete_line("/tool/iperf3 ");
+        assert!(iperf_cands.contains(&"server=".to_string()));
+        assert!(iperf_cands.contains(&"udp=".to_string()));
+        let (_, ping_cands) = complete_line_with_context("/tool ping 8.8.8.8 ", &[], &ifaces);
+        assert!(ping_cands.contains(&"count=".to_string()));
+        assert!(ping_cands.contains(&"interface=".to_string()));
+
+        // 4. `print` flags and `print where` field completion
+        let (_, pr_flags) = complete_line("/ip/address print ");
+        assert!(pr_flags.contains(&"detail".to_string()));
+        assert!(pr_flags.contains(&"where".to_string()));
+        assert!(pr_flags.contains(&"terse".to_string()));
+        let (_, where_fields) = complete_line("/ip/address print where ");
+        assert!(where_fields.contains(&"address=".to_string()));
+        assert!(where_fields.contains(&"interface=".to_string()));
+
+        // 5. Menu-level `export` completion
+        let (_, menu_exp) = complete_line("/ip/firewall export ");
+        assert!(menu_exp.contains(&"file=".to_string()));
+        assert!(menu_exp.contains(&"compact".to_string()));
     }
 }
