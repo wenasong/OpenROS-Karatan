@@ -5759,6 +5759,36 @@ mod tests {
     }
 
     #[test]
+    fn webfig_firewall_tabs_show_log_jump_and_address_list_fields() {
+        // Filter/NAT/Mangle/Raw (IPv4 + IPv6) each declare the fields as a
+        // table column and as a form field, so a jump rule shows its target
+        // and log/address-list matchers can be set without the terminal.
+        for key in [
+            "src-address-list",
+            "dst-address-list",
+            "jump-target",
+            "log",
+            "log-prefix",
+        ] {
+            let needle = format!("k:'{key}'");
+            assert!(
+                WEBFIG_HTML.matches(&needle).count() >= 16,
+                "webfig firewall tabs missing column/field {key}"
+            );
+        }
+        // passthrough is a mangle-only property (IPv4 + IPv6 column + field).
+        assert!(WEBFIG_HTML.matches("k:'passthrough'").count() >= 4);
+        assert!(WEBFIG_HTML.matches("'jump'").count() >= 8);
+        for endpoint in [
+            "/rest/ipv6/firewall/mangle",
+            "/rest/ipv6/firewall/raw",
+            "/rest/ipv6/firewall/address-list",
+        ] {
+            assert!(WEBFIG_HTML.contains(endpoint), "missing tab {endpoint}");
+        }
+    }
+
+    #[test]
     fn webfig_xhr_suppresses_basic_auth_popup_header() {
         let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
         let auth = Arc::new(Mutex::new(AuthStore::default()));

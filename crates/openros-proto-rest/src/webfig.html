@@ -831,27 +831,27 @@ const VIEWS = {
     title:'Firewall', icon:'ip',
     tabs:[
       { id:'filter', label:'Filter Rules', endpoint:'/rest/ip/firewall/filter', cols:[
-        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'dst-port',l:'Dst. Port'},{k:'in-interface',l:'In. Interface'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'dst-port',l:'Dst. Port'},{k:'in-interface',l:'In. Interface'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'chain',l:'Chain',type:'select',opts:['input','forward','output']},{k:'action',l:'Action',type:'select',opts:['accept','drop','reject','fasttrack-connection','log','return']},{k:'protocol',l:'Protocol',type:'select',opts:['','tcp','udp','icmp','gre','ospf']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'dst-port',l:'Dst. Port'},{k:'in-interface',l:'In. Interface'},{k:'out-interface',l:'Out. Interface'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain',def:'input'},{k:'action',l:'Action',type:'select',opts:['accept','drop','reject','fasttrack-connection','log','jump','return']},{k:'protocol',l:'Protocol',type:'select',opts:['','tcp','udp','icmp','gre','ospf']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'dst-port',l:'Dst. Port'},{k:'in-interface',l:'In. Interface'},{k:'out-interface',l:'Out. Interface'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ]},
       { id:'nat', label:'NAT', endpoint:'/rest/ip/firewall/nat', cols:[
-        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-port',l:'Dst. Port'},{k:'out-interface',l:'Out. Interface'},{k:'to-addresses',l:'To Addresses'},{k:'to-ports',l:'To Ports'}
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-port',l:'Dst. Port'},{k:'out-interface',l:'Out. Interface'},{k:'to-addresses',l:'To Addresses'},{k:'to-ports',l:'To Ports'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'chain',l:'Chain',type:'select',opts:['srcnat','dstnat']},{k:'action',l:'Action',type:'select',opts:['masquerade','dst-nat','src-nat','netmap','same','redirect','accept']},{k:'protocol',l:'Protocol',type:'select',opts:['','tcp','udp','icmp']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'dst-port',l:'Dst. Port'},{k:'out-interface',l:'Out. Interface'},{k:'to-addresses',l:'To Addresses'},{k:'to-ports',l:'To Ports'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain',def:'srcnat'},{k:'action',l:'Action',type:'select',opts:['masquerade','dst-nat','src-nat','netmap','same','redirect','jump','accept']},{k:'protocol',l:'Protocol',type:'select',opts:['','tcp','udp','icmp']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'dst-port',l:'Dst. Port'},{k:'out-interface',l:'Out. Interface'},{k:'to-addresses',l:'To Addresses'},{k:'to-ports',l:'To Ports'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ]},
       { id:'mangle', label:'Mangle', endpoint:'/rest/ip/firewall/mangle', cols:[
-        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'new-packet-mark',l:'New Packet Mark'},{k:'new-routing-mark',l:'New Routing Mark'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'new-connection-mark',l:'New Connection Mark'},{k:'new-packet-mark',l:'New Packet Mark'},{k:'new-routing-mark',l:'New Routing Mark'},{k:'passthrough',l:'Passthrough'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'chain',l:'Chain',type:'select',opts:['prerouting','forward','postrouting','input','output']},{k:'action',l:'Action',type:'select',opts:['mark-packet','mark-connection','mark-routing','change-mss','accept']},{k:'protocol',l:'Protocol',type:'select',opts:['','tcp','udp','icmp']},{k:'new-packet-mark',l:'New Packet Mark'},{k:'new-routing-mark',l:'New Routing Mark'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain',def:'prerouting'},{k:'action',l:'Action',type:'select',opts:['mark-packet','mark-connection','mark-routing','change-mss','jump','accept']},{k:'protocol',l:'Protocol',type:'select',opts:['','tcp','udp','icmp']},{k:'new-connection-mark',l:'New Connection Mark'},{k:'new-packet-mark',l:'New Packet Mark'},{k:'new-routing-mark',l:'New Routing Mark'},{k:'passthrough',l:'Passthrough',type:'select',opts:['','yes','no']},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ]},
       { id:'raw', label:'Raw', endpoint:'/rest/ip/firewall/raw', cols:[
-        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'chain',l:'Chain',type:'select',opts:['prerouting','output']},{k:'action',l:'Action',type:'select',opts:['drop','notrack','accept']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain',def:'prerouting'},{k:'action',l:'Action',type:'select',opts:['drop','notrack','jump','accept']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ]},
       { id:'addrlist', label:'Address Lists', endpoint:'/rest/ip/firewall/address-list', cols:[
-        {k:'list',l:'List'},{k:'address',l:'Address'},{k:'comment',l:'Comment'}
+        {k:'list',l:'List'},{k:'address',l:'Address'},{k:'disabled',l:'Disabled'},{k:'comment',l:'Comment'}
       ], fields:[
         {k:'list',l:'List',req:true},{k:'address',l:'Address',req:true},{k:'comment',l:'Comment'}
       ]},
@@ -1057,14 +1057,29 @@ const VIEWS = {
     title:'IPv6 Firewall', icon:'ipv6',
     tabs:[
       { id:'filter', label:'Filter Rules', endpoint:'/rest/ipv6/firewall/filter', cols:[
-        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'chain',l:'Chain',type:'select',opts:['input','forward','output']},{k:'action',l:'Action',type:'select',opts:['accept','drop','reject']},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain',def:'input'},{k:'action',l:'Action',type:'select',opts:['accept','drop','reject','jump','return']},{k:'protocol',l:'Protocol'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ]},
       { id:'nat', label:'NAT', endpoint:'/rest/ipv6/firewall/nat', cols:[
-        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'out-interface',l:'Out. Interface'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'out-interface',l:'Out. Interface'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'chain',l:'Chain',type:'select',opts:['srcnat','dstnat']},{k:'action',l:'Action',type:'select',opts:['masquerade','dst-nat','src-nat']},{k:'out-interface',l:'Out. Interface'},{k:'comment',l:'Comment'}
+        {k:'chain',l:'Chain',def:'srcnat'},{k:'action',l:'Action',type:'select',opts:['masquerade','dst-nat','src-nat','jump','accept']},{k:'out-interface',l:'Out. Interface'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
+      ]},
+      { id:'mangle', label:'Mangle', endpoint:'/rest/ipv6/firewall/mangle', cols:[
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'protocol',l:'Protocol'},{k:'new-connection-mark',l:'New Connection Mark'},{k:'new-packet-mark',l:'New Packet Mark'},{k:'new-routing-mark',l:'New Routing Mark'},{k:'passthrough',l:'Passthrough'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
+      ], fields:[
+        {k:'chain',l:'Chain',def:'prerouting'},{k:'action',l:'Action',type:'select',opts:['mark-packet','mark-connection','mark-routing','jump','accept']},{k:'protocol',l:'Protocol'},{k:'new-connection-mark',l:'New Connection Mark'},{k:'new-packet-mark',l:'New Packet Mark'},{k:'new-routing-mark',l:'New Routing Mark'},{k:'passthrough',l:'Passthrough',type:'select',opts:['','yes','no']},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
+      ]},
+      { id:'raw', label:'Raw', endpoint:'/rest/ipv6/firewall/raw', cols:[
+        {k:'chain',l:'Chain'},{k:'action',l:'Action'},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log'},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
+      ], fields:[
+        {k:'chain',l:'Chain',def:'prerouting'},{k:'action',l:'Action',type:'select',opts:['drop','notrack','jump','accept']},{k:'src-address',l:'Src. Address'},{k:'dst-address',l:'Dst. Address'},{k:'src-address-list',l:'Src. Address List'},{k:'dst-address-list',l:'Dst. Address List'},{k:'jump-target',l:'Jump Target'},{k:'log',l:'Log',type:'select',opts:['','no','yes']},{k:'log-prefix',l:'Log Prefix'},{k:'comment',l:'Comment'}
+      ]},
+      { id:'addrlist', label:'Address Lists', endpoint:'/rest/ipv6/firewall/address-list', cols:[
+        {k:'list',l:'List'},{k:'address',l:'Address'},{k:'timeout',l:'Timeout'},{k:'disabled',l:'Disabled'},{k:'comment',l:'Comment'}
+      ], fields:[
+        {k:'list',l:'List',req:true},{k:'address',l:'Address',req:true},{k:'timeout',l:'Timeout'},{k:'comment',l:'Comment'}
       ]}
     ]
   },
