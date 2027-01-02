@@ -79,12 +79,17 @@ if [[ "$IS_FTLC" -eq 1 ]]; then
 elif [[ "$IS_MUSL" -eq 1 ]]; then
     SMALL_OPT="-Os"
     FAST_OPT="-O3"
-    LINK_FLAGS=(-static)
+    COMMON_FLAGS+=(-fstack-protector-strong -D_FORTIFY_SOURCE=2)
+    LINK_FLAGS=(-static -Wl,-z,relro,-z,now,-z,noexecstack)
 else
     SMALL_OPT="-Os"
     FAST_OPT="-O3"
+    COMMON_FLAGS+=(-fstack-protector-strong -D_FORTIFY_SOURCE=2)
     if [[ "${OPENROS_STATIC:-0}" == "1" ]]; then
-        LINK_FLAGS=(-static)
+        LINK_FLAGS=(-static -Wl,-z,relro,-z,now,-z,noexecstack)
+    else
+        COMMON_FLAGS+=(-fPIE)
+        LINK_FLAGS=(-pie -Wl,-z,relro,-z,now,-z,noexecstack)
     fi
 fi
 
