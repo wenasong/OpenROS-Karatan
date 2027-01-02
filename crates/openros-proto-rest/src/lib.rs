@@ -3267,6 +3267,9 @@ pub fn handle_http_request<B: SystemBackend + 'static>(
                             | "send"
                             | "fcc-unlock"
                             | "m2-power-on"
+                            | "up"
+                            | "down"
+                            | "logout"
                     )
             });
             if is_mutating_segment {
@@ -6820,5 +6823,38 @@ mod tests {
                 .unwrap();
             assert!(tokio::time::timeout(limit, conn).await.is_ok(), "reply");
         });
+    }
+
+    #[test]
+    fn rest_get_rejects_tailscale_mutations() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        let auth = Arc::new(Mutex::new(AuthStore::default()));
+        {
+            let mut g = engine.lock().unwrap();
+            g.execute("/user add name=noc group=write password=nocpw", "admin")
+                .unwrap();
+            let groups = g.backend().list_generic("user/group");
+            let users = g.backend().list_generic("user");
+            auth.lock().unwrap().sync_from_tables(&groups, &users);
+        }
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("authorization".into(), "Basic bm9jOm5vY3B3".into());
+        for path in [
+            "/rest/interface/tailscale/up",
+            "/rest/interface/tailscale/down",
+            "/rest/interface/tailscale/logout",
+        ] {
+            let req = HttpRequest {
+                method: "GET".into(),
+                path: path.into(),
+                headers: hdrs.clone(),
+                body: Vec::new(),
+            };
+            assert_eq!(
+                handle_http_request(&req, &engine, &auth).status,
+                405,
+                "GET {path} must be rejected with 405 Method Not Allowed"
+            );
+        }
     }
 }

@@ -223,7 +223,9 @@ for pair in \
     "qmi-network:/usr/bin/qmi-network" \
     "mbimcli:/usr/bin/mbimcli" \
     "mbim-network:/usr/bin/mbim-network" \
-    "usb_modeswitch:/usr/sbin/usb_modeswitch"; do
+    "usb_modeswitch:/usr/sbin/usb_modeswitch" \
+    "tailscale:/usr/sbin/tailscale" \
+    "tailscaled:/usr/sbin/tailscaled"; do
     cmd="${pair%%:*}"
     dst="${pair#*:}"
     if p="$(command -v "$cmd" 2>/dev/null || true)" && [ -n "$p" ] && [ -x "$p" ]; then
