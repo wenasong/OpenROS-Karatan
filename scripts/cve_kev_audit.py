@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -296,15 +297,35 @@ def generate_sbom(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def http_json(url: str, payload: dict[str, Any] | None = None, timeout: int = 25) -> Any:
+def http_json(
+    url: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 25,
+    retries: int = 3,
+    backoff: float = 2.0,
+) -> Any:
     headers = {"User-Agent": "OpenROS-Rust-Security-Audit/1.0", "Accept": "application/json"}
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in (408, 429, 500, 502, 503, 504) or attempt + 1 >= retries:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 >= retries:
+                raise
+        time.sleep(backoff * (2**attempt))
+    assert last_exc is not None
+    raise last_exc
 
 
 def fetch_cisa_kev() -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
@@ -373,11 +394,10 @@ def scan_sbom(sbom: dict[str, Any]) -> dict[str, Any]:
 
     raw_hits: list[tuple[dict[str, Any], str]] = []
     osv_errors: list[str] = []
-    batch_size = 150
-    for i in range(0, len(query_items), batch_size):
-        chunk = query_items[i : i + batch_size]
+
+    def _query_chunk(chunk: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
         try:
-            resp = http_json(OSV_QUERYBATCH_URL, {"queries": [q for _, q in chunk]}, timeout=30)
+            resp = http_json(OSV_QUERYBATCH_URL, {"queries": [q for _, q in chunk]}, timeout=45, retries=3)
             results = resp.get("results", [])
             for (comp, _), res in zip(chunk, results):
                 for v in res.get("vulns", []):
@@ -385,7 +405,16 @@ def scan_sbom(sbom: dict[str, Any]) -> dict[str, Any]:
                     if vid:
                         raw_hits.append((comp, vid))
         except Exception as exc:
-            osv_errors.append(str(exc))
+            if len(chunk) > 10:
+                mid = len(chunk) // 2
+                _query_chunk(chunk[:mid])
+                _query_chunk(chunk[mid:])
+            else:
+                osv_errors.append(str(exc))
+
+    batch_size = 40
+    for i in range(0, len(query_items), batch_size):
+        _query_chunk(query_items[i : i + batch_size])
 
     # Fetch full advisory metadata in parallel (deduplicated by OSV ID)
     vuln_cache: dict[str, dict[str, Any]] = {}
@@ -516,6 +545,17 @@ def render_markdown(report: dict[str, Any]) -> str:
         for mode in s["recommended_rebuild_modes"]:
             lines.append(f"sudo bash scripts/fast-security-rebuild.sh {mode}")
         lines.append("```")
+    elif s.get("status") == "UNKNOWN":
+        lines += [
+            "## Upstream Feed Errors",
+            "",
+            "Audit status is `UNKNOWN` because one or more upstream vulnerability feeds failed:",
+            "",
+        ]
+        if not report.get("kev_catalog", {}).get("loaded", False):
+            lines.append(f"- **CISA KEV**: `{report.get('kev_catalog', {}).get('error', 'unavailable')}`")
+        for err in report.get("osv_errors", []):
+            lines.append(f"- **OSV.dev**: `{err}`")
     else:
         lines.append("No known CVEs or CISA KEV vulnerabilities matched the current SBOM.")
     return "\n".join(lines) + "\n"
