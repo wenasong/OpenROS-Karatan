@@ -211,6 +211,7 @@ pub fn refresh_asn_address_list<S: AddressListStore>(
             address: prefix.to_string(),
             disabled: false,
             comment: comment.clone(),
+            created_at: 0,
         });
         report.added += 1;
     }
@@ -334,6 +335,7 @@ mod tests {
             address: address.to_string(),
             disabled: false,
             comment: comment.to_string(),
+            created_at: 0,
         }
     }
 

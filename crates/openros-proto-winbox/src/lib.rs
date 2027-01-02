@@ -10216,6 +10216,31 @@ mod iface_counter_reset_tests {
         );
         assert_eq!(iface_counter_base_after_reset(base, base), base);
     }
+
+    #[test]
+    fn address_list_list_emits_creation_time() {
+        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
+        {
+            let mut g = engine.lock().unwrap();
+            g.execute(
+                "/ip firewall address-list add list=Test address=192.0.2.1",
+                "admin",
+            )
+            .unwrap();
+        }
+        let mut session = SessionState::new("admin".into());
+        let mut req = M2Message::new();
+        req.add_u32_array(SYS_TO, vec![20, 35]);
+        req.add_u32(SYS_CMD, STD_LIST);
+        let rep = dispatch_message(&mut session, &req, &engine);
+        let created = rep[0].fields.iter().find_map(|(k, v)| match v {
+            crate::m2::M2Value::MsgArray(arr) if *k == (STD_OBJECTS & 0x00FF_FFFF) => {
+                arr.first().and_then(|m| m.get_u32(0x0A))
+            }
+            _ => None,
+        });
+        assert!(created.unwrap_or(0) > 0, "Creation Time (0x0A) must be set");
+    }
 }
 
 #[cfg(test)]

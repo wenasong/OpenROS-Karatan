@@ -1721,6 +1721,8 @@ pub(crate) fn handle_address_lists<B: SystemBackend>(
                 // WinBox 4, so send the stored address string (WinBox displays it verbatim;
                 // decoder also accepts both binary fields and s8).
                 o.add_string(0x08, &e.address);
+                // Schema [20,35] "Creation Time" dateandtime id ua (0x0A).
+                o.add_u32(0x0A, e.created_at);
                 o.add_bool(STD_DISABLED, e.disabled);
                 if !e.comment.is_empty() {
                     o.add_string(STD_COMMENT, &e.comment);
