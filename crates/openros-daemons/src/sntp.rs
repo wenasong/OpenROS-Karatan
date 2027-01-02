@@ -37,6 +37,13 @@ pub fn parse_response_packet(
     if mode != 4 && mode != 5 {
         return Err(format!("unexpected SNTP mode {mode}"));
     }
+    // LI=3 is the alarm condition: the server clock is not synchronized,
+    // so its timestamps must not step the local clock even if the stratum
+    // still looks usable. Rejecting here lets the caller try the next
+    // configured server instead.
+    if pkt[0] >> 6 == 3 {
+        return Err("unsynchronized SNTP leap indicator 3".into());
+    }
     let stratum = pkt[1];
     if stratum == 0 || stratum > 15 {
         return Err(format!("unsynchronized SNTP stratum {stratum}"));
@@ -77,19 +84,39 @@ pub fn query_sntp(server: &str, timeout: Duration) -> Result<SntpReply, String> 
         "0.0.0.0:0"
     };
     let sock = UdpSocket::bind(bind_addr).map_err(|e| format!("SNTP bind failed: {e}"))?;
+    // OR-71: Connect socket to target NTP server so kernel drops off-path packets from other IPs/ports.
+    sock.connect(addr)
+        .map_err(|e| format!("SNTP connect to {server} failed: {e}"))?;
     sock.set_read_timeout(Some(timeout))
         .map_err(|e| format!("SNTP timeout setup failed: {e}"))?;
     sock.set_write_timeout(Some(timeout))
         .map_err(|e| format!("SNTP timeout setup failed: {e}"))?;
 
-    let req = build_request_packet();
-    sock.send_to(&req, addr)
+    let mut req = build_request_packet();
+    // OR-71: Stamp a random 8-byte client transmit timestamp nonce and verify it matches Originate.
+    let mut nonce = [0u8; 8];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut nonce);
+    } else {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0xA5A5_5A5A_1234_5678);
+        nonce = nanos.to_be_bytes();
+    }
+    req[40..48].copy_from_slice(&nonce);
+
+    sock.send(&req)
         .map_err(|e| format!("SNTP send to {server} failed: {e}"))?;
 
     let mut buf = [0u8; 64];
-    let (n, _) = sock
-        .recv_from(&mut buf)
+    let n = sock
+        .recv(&mut buf)
         .map_err(|e| format!("SNTP recv from {server} failed: {e}"))?;
+    if n < 48 || buf[24..32] != nonce {
+        return Err("SNTP reply originate timestamp mismatch".into());
+    }
 
     let local_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -189,5 +216,21 @@ mod tests {
         assert_eq!(parsed.stratum, 2);
         assert_eq!(parsed.unix_secs, unix_secs);
         assert_eq!(parsed.offset_ms, 250);
+    }
+
+    #[test]
+    fn unsynchronized_leap_indicator_is_rejected() {
+        // LI=3 means the server clock is not synchronized (RFC 4330),
+        // even when it still advertises a usable stratum.
+        let mut rep = [0u8; 48];
+        rep[0] = (3 << 6) | (4 << 3) | 4; // LI=3, VN=4, Mode=4 (server)
+        rep[1] = 2; // stratum 2
+        let unix_secs: u64 = 1_766_750_000;
+        let ntp_secs = (unix_secs + NTP_UNIX_EPOCH_OFFSET) as u32;
+        rep[40..44].copy_from_slice(&ntp_secs.to_be_bytes());
+
+        let err = parse_response_packet("pool.ntp.org", &rep, (unix_secs as i64) * 1000)
+            .expect_err("LI=3 reply must not be trusted for clock stepping");
+        assert!(err.contains("unsynchronized"), "unexpected error: {err}");
     }
 }

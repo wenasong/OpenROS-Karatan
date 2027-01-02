@@ -169,6 +169,12 @@ fn main() -> ExitCode {
                         }
                     }
                 }
+                // Before the container package's boot hook starts stored bundles.
+                for note in openros_engine::container::harden_stale_bundles(
+                    openros_engine::container::CONTAINERS_DIR.as_ref(),
+                ) {
+                    eprintln!("openros: {note}");
+                }
                 match openros_sys::linux::native::boot_init() {
                     Ok(renamed) => {
                         for (old, new) in renamed {
@@ -183,6 +189,8 @@ fn main() -> ExitCode {
             // Replay saved configuration (hostname, bridges, VLANs, IPs, routes, firewall, QoS, BIRD 3 + FRR routing)
             // + apply Cloud-Init (NoCloud/ConfigDrive) & Default DHCP Client on first boot
             if let Err(err) = make_engine(config_path).map(|mut e| {
+                // Before the VPN servers that use it are configured.
+                e.ensure_tls_certificate();
                 match openros_engine::cloud_init::apply_cloud_init_and_default_dhcp(&mut e) {
                     Ok(actions) => {
                         for a in actions {
@@ -203,6 +211,12 @@ fn main() -> ExitCode {
                     Err(fw_err) => {
                         eprintln!("error: firewall apply failed at boot-init: {fw_err}");
                     }
+                }
+                if e.backend().backend_name() != "mock" {
+                    openros_engine::apply_forwarding(&snap);
+                }
+                if let Some(why) = openros_firewall::failure_status() {
+                    eprintln!("error: firewall: {why}");
                 }
                 let _ =
                     openros_firewall::conntrack::apply_conntrack_from_tables(&snap.generic_tables);
@@ -297,22 +311,37 @@ fn main() -> ExitCode {
             #[cfg(unix)]
             {
                 let sock = daemon::ipc_socket_path();
-                if config_path.is_none()
-                    && sock.exists()
-                    && let Ok(mut ipc_session) = daemon::IpcCliSession::connect(&sock, &actor)
-                {
-                    return match ipc_session.execute_line(&cmd) {
-                        Ok(text) => {
-                            if !text.is_empty() {
-                                print!("{text}");
-                            }
-                            ExitCode::SUCCESS
+                let over_ssh = std::env::var_os("SSH_CONNECTION").is_some()
+                    || std::env::var_os("SSH_CLIENT").is_some();
+                if over_ssh && (config_path.is_some() || !sock.exists()) {
+                    eprintln!("error: daemon IPC socket not available");
+                    return ExitCode::FAILURE;
+                }
+                if config_path.is_none() && sock.exists() {
+                    match daemon::IpcCliSession::connect(&sock, &actor) {
+                        Ok(mut ipc_session) => {
+                            return match ipc_session.execute_line(&cmd) {
+                                Ok(text) => {
+                                    if !text.is_empty() {
+                                        print!("{text}");
+                                    }
+                                    ExitCode::SUCCESS
+                                }
+                                Err(err) => {
+                                    eprintln!("error: {err}");
+                                    ExitCode::FAILURE
+                                }
+                            };
                         }
-                        Err(err) => {
+                        Err(err) if over_ssh => {
+                            // Never fall back to an in-process admin engine for SSH
+                            // sessions: daemon outage, ACL denial, or IPC errors must
+                            // fail closed instead of bypassing /ip service and RBAC.
                             eprintln!("error: {err}");
-                            ExitCode::FAILURE
+                            return ExitCode::FAILURE;
                         }
-                    };
+                        Err(_) => {}
+                    }
                 }
             }
             let mut engine = match make_engine(config_path) {
@@ -714,16 +743,18 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match openros_script::import_rsc_transactional(&mut engine, &source, "admin", dry_run) {
-                Ok(n) => {
+            match openros_script::import_rsc_reporting(&mut engine, &source, "admin", dry_run) {
+                Ok(report) => {
                     println!(
-                        "{} {n} configuration statements from {path}",
+                        "{} {} configuration statements from {path}",
                         if dry_run {
                             "Validated (dry-run)"
                         } else {
                             "Imported"
-                        }
+                        },
+                        report.statements
                     );
+                    print!("{}", report.password_note());
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
@@ -804,6 +835,18 @@ fn main() -> ExitCode {
                     eprintln!("usage: openrosd backup <save|verify|load> <file> --passphrase <pw>");
                     ExitCode::FAILURE
                 }
+            }
+        }
+        // Exit status only: the SSH login shell uses it to pick the SFTP access mode.
+        #[cfg(unix)]
+        "may-write" => {
+            let actor = std::env::var("USER").unwrap_or_default();
+            let allowed = daemon::IpcCliSession::connect(&daemon::ipc_socket_path(), &actor)
+                .is_ok_and(|mut session| session.may_write());
+            if allowed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
             }
         }
         "version" | "--version" | "-V" => {
@@ -892,7 +935,7 @@ fn prompt_console_login(config_path: Option<&str>) -> Option<String> {
                         &eng.backend().list_generic("user/group"),
                         &eng.backend().list_generic("user"),
                     );
-                    store.authenticate(username, password, openros_auth::Policy::Read)
+                    store.authenticate(username, password, openros_auth::Policy::Local)
                 })
             }
         };

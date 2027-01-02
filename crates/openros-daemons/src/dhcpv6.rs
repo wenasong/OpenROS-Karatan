@@ -50,6 +50,10 @@ pub struct Dhcpv6ServerState {
     pub next_pd_index: u32,
 }
 
+/// OR-29: Safety caps for DHCPv6 server state so unauthenticated floods cannot exhaust RAM.
+const MAX_DHCPV6_BINDINGS: usize = 4096;
+const MAX_DUID_LEN: usize = 130;
+
 impl Dhcpv6ServerState {
     pub fn with_default_duid() -> Self {
         Self {
@@ -64,9 +68,15 @@ impl Dhcpv6ServerState {
     }
 
     fn allocate_for(&mut self, duid: &[u8]) -> Option<(Ipv6Addr, Vec<Ipv6Addr>)> {
+        if duid.is_empty() || duid.len() > MAX_DUID_LEN {
+            return None;
+        }
         let pool = self.pools.first()?.clone();
         if let Some(&addr) = self.allocated.get(duid) {
             return Some((addr, pool.dns_servers));
+        }
+        if self.allocated.len() >= MAX_DHCPV6_BINDINGS {
+            return None;
         }
         let host = self.next_host.max(0x100);
         self.next_host = host.wrapping_add(1).max(0x100);
@@ -79,9 +89,15 @@ impl Dhcpv6ServerState {
 
     /// [G-15] Allocate a distinct delegated prefix (e.g. `/64`) per client DUID.
     fn allocate_pd_for(&mut self, duid: &[u8]) -> Option<(Ipv6Addr, u8)> {
+        if duid.is_empty() || duid.len() > MAX_DUID_LEN {
+            return None;
+        }
         let pool = self.pools.first()?.clone();
         if let Some(&pfx) = self.allocated_pd.get(duid) {
             return Some((pfx, pool.delegate_len));
+        }
+        if self.allocated_pd.len() >= MAX_DHCPV6_BINDINGS {
+            return None;
         }
         let dlen = pool.delegate_len.clamp(1, 128);
         let shift = 128u32.saturating_sub(u32::from(dlen));

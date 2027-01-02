@@ -27,7 +27,7 @@ pub fn now_epoch() -> u64 {
         .unwrap_or(0)
 }
 
-/// [F-22] Parse RouterOS duration strings (`5s`, `10m`, `1h`, `1d2h30m`, `00:05:00`, or plain seconds).
+/// [F-22] Parse RouterOS duration strings (`5s`, `10m`, `1h`, `1d2h30m`, `00:05:00`, `1d02:00:00`, or plain seconds).
 pub fn parse_duration_secs(raw: &str) -> u64 {
     let s = raw.trim();
     if s.is_empty() || s == "none" || s == "0" {
@@ -37,12 +37,49 @@ pub fn parse_duration_secs(raw: &str) -> u64 {
         return n;
     }
     if s.contains(':') {
-        let parts: Vec<u64> = s.split(':').filter_map(|p| p.parse::<u64>().ok()).collect();
-        return match parts.len() {
-            3 => parts[0] * 3600 + parts[1] * 60 + parts[2],
-            2 => parts[0] * 60 + parts[1],
-            _ => 0,
+        // Canonical RouterOS form prefixes whole weeks/days to the clock
+        // part, e.g. `1w2d03:04:05`; the digits before the first ':' are
+        // the hours (or minutes in the short `MM:SS` form).
+        let mut parts = s.split(':');
+        let Some(first) = parts.next() else {
+            return 0;
         };
+        let mut prefix = 0u64;
+        let mut cur = 0u64;
+        let mut had_digit = false;
+        for ch in first.chars() {
+            if let Some(d) = ch.to_digit(10) {
+                cur = cur.saturating_mul(10).saturating_add(d as u64);
+                had_digit = true;
+            } else if had_digit {
+                let mult = match ch {
+                    'w' | 'W' => 7 * 86_400,
+                    'd' | 'D' => 86_400,
+                    _ => return 0,
+                };
+                prefix = prefix.saturating_add(cur.saturating_mul(mult));
+                cur = 0;
+                had_digit = false;
+            } else {
+                return 0;
+            }
+        }
+        if !had_digit {
+            return 0;
+        }
+        let rest: Option<Vec<u64>> = parts.map(|p| p.parse::<u64>().ok()).collect();
+        let Some(rest) = rest else {
+            return 0;
+        };
+        let clock = match rest.len() {
+            2 => cur
+                .saturating_mul(3600)
+                .saturating_add(rest[0].saturating_mul(60))
+                .saturating_add(rest[1]),
+            1 => cur.saturating_mul(60).saturating_add(rest[0]),
+            _ => return 0,
+        };
+        return prefix.saturating_add(clock);
     }
     let mut total = 0u64;
     let mut cur = 0u64;
@@ -364,7 +401,14 @@ pub fn authenticate_guest(
             .iter()
             .find(|p| p.get("name").map(String::as_str) == Some(up_name))
             .and_then(|p| p.get("shared-users"))
-            .and_then(|s| s.parse::<usize>().ok())
+            .map(|s| {
+                let s = s.trim();
+                if s.eq_ignore_ascii_case("unlimited") {
+                    0
+                } else {
+                    s.parse::<usize>().unwrap_or(1)
+                }
+            })
             .unwrap_or(1);
         if shared_limit > 0 {
             let current_sessions = active
@@ -399,22 +443,110 @@ pub fn authenticate_guest(
             .unwrap_or(1812);
         // [F-21] Only use a registered router's secret if it is explicitly for 127.0.0.1;
         // otherwise fall back to the built-in localhost FreeRADIUS client secret.
-        let secret = tables
-            .get(crate::user_manager::UM_ROUTERS)
-            .and_then(|v| {
-                v.iter()
-                    .find(|r| r.get("address").map(String::as_str) == Some("127.0.0.1"))
-            })
-            .and_then(|r| r.get("shared-secret"))
-            .filter(|s| !s.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(crate::user_manager::local_radius_secret);
+        let secret = crate::user_manager::local_radius_secret(
+            tables
+                .get(crate::user_manager::UM_ROUTERS)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        )
+        .ok_or("RADIUS authentication rejected")?;
         crate::user_manager::test_radius_auth(username, password, "127.0.0.1", port, &secret)
             .map_err(|_| "RADIUS authentication rejected".to_string())?;
         return Ok((server_name, "http-pap".into(), true));
     }
 
     Err("Invalid username or password".into())
+}
+
+/// User profile row for a HotSpot user (`default` when unset), if present.
+pub fn user_profile_row<'a>(
+    tables: &'a BTreeMap<String, Vec<BTreeMap<String, String>>>,
+    username: &str,
+) -> Option<&'a BTreeMap<String, String>> {
+    let prof_name = tables
+        .get(HS_USERS)
+        .and_then(|users| {
+            users
+                .iter()
+                .find(|u| u.get("name").map(String::as_str) == Some(username.trim()))
+        })
+        .and_then(|u| u.get("profile"))
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default");
+    tables
+        .get(HS_USER_PROFILES)?
+        .iter()
+        .find(|p| p.get("name").map(String::as_str) == Some(prof_name))
+}
+
+/// Address list names named by a user profile `address-list` value.
+pub fn profile_address_lists(profile: Option<&BTreeMap<String, String>>) -> Vec<String> {
+    profile
+        .and_then(|p| p.get("address-list"))
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a login should also store a mac-cookie for the device.
+/// RouterOS default is `add-mac-cookie=yes`.
+pub fn add_mac_cookie_enabled(profile: Option<&BTreeMap<String, String>>) -> bool {
+    profile
+        .and_then(|p| p.get("add-mac-cookie"))
+        .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "no" | "false" | "0"))
+}
+
+/// Mac-cookie lifetime in seconds (RouterOS default 3d).
+pub fn mac_cookie_timeout_secs(profile: Option<&BTreeMap<String, String>>) -> u64 {
+    profile
+        .and_then(|p| p.get("mac-cookie-timeout"))
+        .map(|v| parse_duration_secs(v))
+        .filter(|&n| n > 0)
+        .unwrap_or(259_200)
+}
+
+/// User a device may sign in as via `login-by=mac-cookie`: an unexpired
+/// `mac-cookie=yes` cookie row for this MAC whose user still exists and is
+/// enabled. Removing the cookie row revokes the login.
+pub fn mac_cookie_user(
+    tables: &BTreeMap<String, Vec<BTreeMap<String, String>>>,
+    client_mac: &str,
+    now: u64,
+) -> Option<String> {
+    if client_mac.trim().is_empty() {
+        return None;
+    }
+    let empty = Vec::new();
+    let cookies = tables.get(HS_COOKIES).unwrap_or(&empty);
+    let users = tables.get(HS_USERS).unwrap_or(&empty);
+    cookies.iter().find_map(|r| {
+        if r.get("mac-cookie").map(String::as_str) != Some("yes") {
+            return None;
+        }
+        let mac = r.get("mac-address")?;
+        if mac.is_empty() || !mac.eq_ignore_ascii_case(client_mac.trim()) {
+            return None;
+        }
+        let expires = r
+            .get("expires-epoch")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        if expires <= now {
+            return None;
+        }
+        let user = r.get("user")?.trim();
+        let enabled = users.iter().any(|u| {
+            u.get("name").map(String::as_str) == Some(user)
+                && u.get("disabled").map(String::as_str) != Some("yes")
+        });
+        enabled.then(|| user.to_string())
+    })
 }
 
 fn html_esc(s: &str) -> String {
@@ -536,4 +668,126 @@ button{{width:100%;padding:11px;border-radius:8px;border:1px solid #7f1d1d;backg
         mac = html_esc(mac),
         uptime = uptime_secs,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_duration_secs_accepts_canonical_routeros_formats() {
+        assert_eq!(parse_duration_secs("1d02:00:00"), 93_600);
+        assert_eq!(parse_duration_secs("1w2d03:04:05"), 788_645);
+        assert_eq!(parse_duration_secs("01:00:00"), 3_600);
+        assert_eq!(parse_duration_secs("00:05:00"), 300);
+        assert_eq!(parse_duration_secs("1h30m"), 5_400);
+        assert_eq!(parse_duration_secs("90s"), 90);
+        assert_eq!(parse_duration_secs("45"), 45);
+        assert_eq!(parse_duration_secs("none"), 0);
+        assert_eq!(parse_duration_secs("bogus"), 0);
+        assert_eq!(parse_duration_secs("1x02:00:00"), 0);
+    }
+    #[test]
+    fn mac_cookie_login_requires_unexpired_cookie_for_enabled_user() {
+        // Issue #175: login-by=mac-cookie lets a known device sign in again
+        // by MAC until mac-cookie-timeout expires; removing the cookie revokes it.
+        let row = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let mut tables: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
+        tables.insert(
+            HS_USERS.into(),
+            vec![row(&[("name", "staff1"), ("profile", "staff")])],
+        );
+        tables.insert(
+            HS_COOKIES.into(),
+            vec![row(&[
+                ("user", "staff1"),
+                ("mac-address", "AA:BB:CC:DD:EE:FF"),
+                ("mac-cookie", "yes"),
+                ("expires-epoch", "2000"),
+            ])],
+        );
+        assert_eq!(
+            mac_cookie_user(&tables, "aa:bb:cc:dd:ee:ff", 1000).as_deref(),
+            Some("staff1")
+        );
+        // Expired cookie no longer logs the device in.
+        assert_eq!(mac_cookie_user(&tables, "AA:BB:CC:DD:EE:FF", 2000), None);
+        // A plain HTTP cookie row is not a mac-cookie.
+        tables.insert(
+            HS_COOKIES.into(),
+            vec![row(&[
+                ("user", "staff1"),
+                ("mac-address", "AA:BB:CC:DD:EE:FF"),
+                ("token", "abc"),
+                ("expires-epoch", "2000"),
+            ])],
+        );
+        assert_eq!(mac_cookie_user(&tables, "AA:BB:CC:DD:EE:FF", 1000), None);
+        // Disabled user is not let in by a leftover cookie.
+        tables.insert(
+            HS_COOKIES.into(),
+            vec![row(&[
+                ("user", "staff1"),
+                ("mac-address", "AA:BB:CC:DD:EE:FF"),
+                ("mac-cookie", "yes"),
+                ("expires-epoch", "2000"),
+            ])],
+        );
+        tables.insert(
+            HS_USERS.into(),
+            vec![row(&[
+                ("name", "staff1"),
+                ("profile", "staff"),
+                ("disabled", "yes"),
+            ])],
+        );
+        assert_eq!(mac_cookie_user(&tables, "AA:BB:CC:DD:EE:FF", 1000), None);
+    }
+
+    #[test]
+    fn shared_users_unlimited_allows_more_than_one_session() {
+        let row = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let mut tables: BTreeMap<String, Vec<BTreeMap<String, String>>> = BTreeMap::new();
+        tables.insert(
+            HS_USERS.into(),
+            vec![row(&[
+                ("name", "budi"),
+                ("password", "rahasia"),
+                ("profile", "default"),
+            ])],
+        );
+        tables.insert(
+            HS_USER_PROFILES.into(),
+            vec![row(&[("name", "default"), ("shared-users", "unlimited")])],
+        );
+        tables.insert(
+            HS_ACTIVE.into(),
+            vec![
+                row(&[("user", "budi"), ("address", "10.5.50.2")]),
+                row(&[("user", "budi"), ("address", "10.5.50.3")]),
+            ],
+        );
+        let result = authenticate_guest(&tables, "budi", "rahasia", "10.5.50.4", "", false);
+        assert!(
+            result.is_ok(),
+            "unlimited shared-users rejected: {result:?}"
+        );
+
+        // A numeric limit still applies.
+        tables.insert(
+            HS_USER_PROFILES.into(),
+            vec![row(&[("name", "default"), ("shared-users", "2")])],
+        );
+        assert!(authenticate_guest(&tables, "budi", "rahasia", "10.5.50.4", "", false).is_err());
+    }
 }

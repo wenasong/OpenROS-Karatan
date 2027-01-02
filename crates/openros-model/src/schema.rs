@@ -149,6 +149,9 @@ impl RouterOsSchema {
 
     /// Verbs known for `menu` in the 7.24.8 schema (defaults to standard CRUD + print/export).
     pub fn verbs_for(&self, menu: &str) -> Vec<&str> {
+        if let Some(v) = schema_menu_verbs(menu) {
+            return v.to_vec();
+        }
         if let Some(v) = self.menu_verbs.get(menu)
             && !v.is_empty()
         {
@@ -193,9 +196,36 @@ impl RouterOsSchema {
     }
 }
 
+/// Verbs OpenROS implements on a schema-only menu, when that is fewer than RouterOS lists.
+///
+/// Completion, `?` help and command resolution all read this, so a verb is offered exactly when
+/// it works. `/routing/bgp/session` lists `dump-saved-advertisements`, `get`, `stop` and
+/// `unset` in RouterOS; BIRD 3 has no equivalent for those.
+pub fn schema_menu_verbs(path: &str) -> Option<&'static [&'static str]> {
+    match path {
+        "routing/bgp/session" => Some(&["print", "find", "clear", "refresh", "resend"]),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bgp_session_offers_only_the_verbs_that_work() {
+        let schema = RouterOsSchema::embedded_7248();
+        assert_eq!(
+            schema.verbs_for("routing/bgp/session"),
+            ["print", "find", "clear", "refresh", "resend"]
+        );
+        assert_eq!(
+            schema_menu_verbs("routing/bgp/session"),
+            Some(&["print", "find", "clear", "refresh", "resend"][..])
+        );
+        // Other menus keep what the schema says.
+        assert_eq!(schema_menu_verbs("ip/address"), None);
+    }
 
     #[test]
     fn embedded_routeros_7248_schema_has_all_519_menus_and_refusals() {

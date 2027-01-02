@@ -35,8 +35,14 @@ die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = "Linux" ] || die "image/build.sh must be run on Linux (or WSL2)."
 
+user_home="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)"
+if [ -x "$user_home/.cargo/bin/rustup" ]; then
+    export PATH="$user_home/.cargo/bin:$PATH"
+    export RUSTUP_HOME="${RUSTUP_HOME:-$user_home/.rustup}"
+fi
+
 missing=()
-for cmd in cargo rustup curl tar make gcc flex bison bc xz cpio mksquashfs xorriso busybox; do
+for cmd in cargo rustup curl tar make gcc flex bison bc xz cpio mksquashfs xorriso busybox openssl; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -60,6 +66,25 @@ else
     strip "$BIN" 2>/dev/null || true
 fi
 
+log "Building static package signature verifier (openros-verify) for ${RUST_TARGET}..."
+(cd "$ROOT" && cargo build --release --target "$RUST_TARGET" -p openros-verify)
+VERIFY_BIN="$ROOT/target/${RUST_TARGET}/release/openros-verify"
+[ -x "$VERIFY_BIN" ] || die "Expected verifier binary not found at $VERIFY_BIN"
+strip "$VERIFY_BIN" 2>/dev/null || true
+
+# Ed25519 package signing key: OPENROS_PKG_SIGN_KEY (release key) > cached key > new dev key.
+PKG_SIGN_KEY="${OPENROS_PKG_SIGN_KEY:-$CACHE/pkg-signing.key}"
+if [ ! -f "$PKG_SIGN_KEY" ]; then
+    mkdir -p "$(dirname "$PKG_SIGN_KEY")"
+    (umask 077; openssl genpkey -algorithm ED25519 -out "$PKG_SIGN_KEY") >/dev/null 2>&1 \
+        || die "Failed to generate package signing key at $PKG_SIGN_KEY"
+    log "Generated new Ed25519 package signing key: $PKG_SIGN_KEY (set OPENROS_PKG_SIGN_KEY for release builds)"
+fi
+PKG_PUBKEY_HEX="$(openssl pkey -in "$PKG_SIGN_KEY" -pubout -outform DER 2>/dev/null | tail -c 32 | od -An -tx1 | tr -d ' \n')"
+[ "${#PKG_PUBKEY_HEX}" = "64" ] || die "Could not derive Ed25519 public key from $PKG_SIGN_KEY"
+printf '%s\n' "$PKG_PUBKEY_HEX" > "$OUT/pkg-pubkey.hex"
+log "Package signing public key: $PKG_PUBKEY_HEX"
+
 log "Fetching Linux ${KERNEL_VERSION} from ${KERNEL_URL}..."
 TARBALL="$CACHE/${KERNEL_TARBALL_NAME}"
 if [ ! -f "$TARBALL" ]; then
@@ -79,8 +104,8 @@ fi
 VMLINUZ="$OUT/vmlinuz"
 KMOD_CACHE="$CACHE/kmods-${KERNEL_VERSION}"
 KCONF_STAMP="$KSRC/.openros-kconfig.sha256"
-KCONF_HASH="$(sha256sum "$HERE/kernel.config" | awk '{print $1}')"
-if [ -f "$KSRC/arch/x86/boot/bzImage" ] && [ -d "$KMOD_CACHE/lib/modules" ] && [ -f "$KCONF_STAMP" ] && [ "$(cat "$KCONF_STAMP")" = "$KCONF_HASH" ] && [ "${FORCE_KERNEL_REBUILD:-0}" != "1" ]; then
+KCONF_HASH="$(cat "$HERE/kernel.config" "$HERE/build.sh" | sha256sum | awk '{print $1}')"
+if [ -f "$VMLINUZ" ] && [ -d "$KMOD_CACHE/lib/modules" ] && [ -f "$KCONF_STAMP" ] && [ "$(cat "$KCONF_STAMP")" = "$KCONF_HASH" ] && [ "${FORCE_KERNEL_REBUILD:-0}" != "1" ]; then
     log "Reusing up-to-date Linux ${KERNEL_VERSION} kernel image & modules ($VMLINUZ)"
     cp "$KSRC/arch/x86/boot/bzImage" "$VMLINUZ"
 else
@@ -88,6 +113,12 @@ else
     make -C "$KSRC" x86_64_defconfig
     (cd "$KSRC" && ./scripts/kconfig/merge_config.sh -m .config "$HERE/kernel.config")
     make -C "$KSRC" olddefconfig
+    # AWS EC2 Nitro needs ENA networking and NVMe EBS in the kernel itself:
+    # olddefconfig can silently drop a symbol whose dependencies are unmet,
+    # which would produce an image that boots without its only NIC/root disk.
+    for cfg in CONFIG_NET_VENDOR_AMAZON CONFIG_ENA_ETHERNET CONFIG_NVME_CORE CONFIG_BLK_DEV_NVME; do
+        grep -qx "${cfg}=y" "$KSRC/.config" || die "Required built-in kernel option ${cfg}=y is missing after olddefconfig (AWS EC2 Nitro support)"
+    done
     make -C "$KSRC" -j"$NPROC" bzImage modules
     cp "$KSRC/arch/x86/boot/bzImage" "$VMLINUZ"
     rm -rf "$KMOD_CACHE"
@@ -110,7 +141,7 @@ fetch_fw() {
     local dst="$FW_CACHE/$2"
     if [ ! -s "$dst" ]; then
         mkdir -p "$(dirname "$dst")"
-        curl -fsSL "$FW_BASE/$src" -o "$dst" || rm -f "$dst"
+        curl -fsSL "$FW_BASE/$src" -o "$dst" || { rm -f "$dst"; log "Warning: firmware $src download failed (NIC may be unusable)"; }
     fi
 }
 # Chelsio T3 (cxgb3)
@@ -137,17 +168,22 @@ log "Building minimal BusyBox initramfs..."
 INITRD_DIR="$(mktemp -d)"
 ROOTFS_DIR="$(mktemp -d)"
 ISO_DIR="$(mktemp -d)"
-trap 'rm -rf "$INITRD_DIR" "$ROOTFS_DIR" "$ISO_DIR"' EXIT
+PKG_STAGE=""
+QCOW2_STAGE=""
+trap 'rm -rf "$INITRD_DIR" "$ROOTFS_DIR" "$ISO_DIR" "${PKG_STAGE:-}" "${QCOW2_STAGE:-}"' EXIT
 
 BUSYBOX="$(command -v busybox)"
 mkdir -p "$INITRD_DIR"/{bin,sbin,proc,sys,dev,mnt,run,lib/firmware}
 cp "$BUSYBOX" "$INITRD_DIR/bin/busybox"
 chmod +x "$INITRD_DIR/bin/busybox"
-for cmd in sh mount umount mkdir cat switch_root blkid sleep grep cut head tar sha256sum mv cp rm ls basename sync awk sed touch tr; do
+for cmd in sh mount umount mkdir cat switch_root blkid sleep grep cut head tar sha256sum mv cp rm ls basename sync awk sed touch tr ln; do
     ln -sf busybox "$INITRD_DIR/bin/$cmd"
 done
 # Only built-in r8169 firmware is needed during early initramfs; enterprise NIC modules load after switch_root
 cp -r "$FW_CACHE/rtl_nic" "$INITRD_DIR/lib/firmware/" 2>/dev/null || true
+cp "$VERIFY_BIN" "$INITRD_DIR/bin/openros-verify"
+chmod +x "$INITRD_DIR/bin/openros-verify"
+printf '%s\n' "$PKG_PUBKEY_HEX" > "$INITRD_DIR/pkg-pubkey"
 cp "$HERE/initramfs-init" "$INITRD_DIR/init"
 chmod +x "$INITRD_DIR/init"
 (cd "$INITRD_DIR" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | xz --check=crc32 --lzma2=preset=9,dict=1MiB > "$OUT/initramfs.cpio.xz")
@@ -158,11 +194,14 @@ cp -r "$FW_CACHE"/* "$ROOTFS_DIR/lib/firmware/" 2>/dev/null || true
 cp -a "$KMOD_CACHE/lib/modules"/* "$ROOTFS_DIR/lib/modules/" 2>/dev/null || true
 ln -sf /rw/etc/openros/modprobe-blacklist.conf "$ROOTFS_DIR/etc/modprobe.d/openros-blacklist.conf"
 cp "$BIN" "$ROOTFS_DIR/bin/openrosd"
+cp "$VERIFY_BIN" "$ROOTFS_DIR/bin/openros-verify"
+printf '%s\n' "$PKG_PUBKEY_HEX" > "$ROOTFS_DIR/etc/openros/pkg-pubkey"
 cp "$BUSYBOX" "$ROOTFS_DIR/bin/busybox"
 chmod +x "$ROOTFS_DIR/bin/openrosd" "$ROOTFS_DIR/bin/busybox"
-for cmd in sh setsid cttyhack sleep stty clear hostname date sync ip ping ping6 traceroute traceroute6 udhcpc sysctl brctl arp route mount umount mkdir cat ls ps dmesg kill killall awk sed tr chmod chown rm cp mv tail head grep cut blkid mkpasswd netstat reboot poweroff halt df dd stat blockdev fdisk syslogd modprobe insmod rmmod lsmod timeout uname sha256sum tar; do
+for cmd in sh setsid cttyhack sleep stty clear hostname date sync ip ping ping6 traceroute traceroute6 udhcpc sysctl brctl arp route mount umount mkdir cat ls ps dmesg kill killall awk sed tr chmod chown rm cp mv tail head grep cut blkid mkpasswd netstat reboot poweroff halt df dd stat blockdev fdisk syslogd modprobe insmod rmmod lsmod timeout uname sha256sum tar nologin false true; do
     ln -sf busybox "$ROOTFS_DIR/bin/$cmd"
 done
+ln -sf ../bin/busybox "$ROOTFS_DIR/sbin/nologin"
 
 bundle_bin_with_libs() {
     local bin_path="$1"
@@ -242,6 +281,15 @@ if command -v dropbear >/dev/null 2>&1; then
     fi
 else
     log "Warning: 'dropbear' not found on build host; SSH port 22 will not be available"
+fi
+
+# Bundle kmod modprobe (BusyBox modprobe ignores /etc/modprobe.d blacklist files)
+if command -v modprobe >/dev/null 2>&1; then
+    MODPROBE_BIN="$(command -v modprobe)"
+    if ! "$MODPROBE_BIN" --help 2>&1 | grep -qi 'busybox'; then
+        log "Bundling kmod modprobe (${MODPROBE_BIN}) into SquashFS rootfs..."
+        bundle_bin_with_libs "$MODPROBE_BIN" "$ROOTFS_DIR/sbin/modprobe"
+    fi
 fi
 
 # Bundle iproute2 (ip + tc) for live WireGuard, VXLAN, Bonding, MACVLAN, VETH, and QoS qdiscs
@@ -533,21 +581,36 @@ if [ -x /usr/sbin/pppoe-server ]; then
 fi
 # Build (once, cached) and bundle Accel-PPP (accel-pppd + accel-cmd + plugins + RADIUS dictionaries)
 ACCEL_STAGE="$CACHE/accel-ppp-stage"
-if [ ! -x "$ACCEL_STAGE/usr/sbin/accel-pppd" ] && command -v cmake >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
-    log "Building Accel-PPP (carrier-grade PPPoE BRAS daemon) from source..."
-    ACCEL_SRC="$CACHE/accel-ppp-src"
-    ACCEL_BLD="$CACHE/accel-ppp-build"
-    [ -d "$ACCEL_SRC/.git" ] || git clone --depth 1 https://github.com/accel-ppp/accel-ppp.git "$ACCEL_SRC"
-    mkdir -p "$ACCEL_BLD"
-    (cd "$ACCEL_BLD" && cmake -DBUILD_IPOE_DRIVER=FALSE -DBUILD_VLAN_MON_DRIVER=FALSE -DRADIUS=TRUE -DSHAPER=TRUE -DLOG_PGSQL=FALSE -DNETSNMP=FALSE -DLUA=FALSE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr "$ACCEL_SRC" && make -j"$NPROC" && make DESTDIR="$ACCEL_STAGE" install)
+ACCEL_PPP_REF="${ACCEL_PPP_REF:-}" # optional pin: export ACCEL_PPP_REF=<tag|commit>
+if [ ! -x "$ACCEL_STAGE/usr/sbin/accel-pppd" ]; then
+    if command -v cmake >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
+        log "Building Accel-PPP (carrier-grade PPPoE BRAS daemon) from source..."
+        ACCEL_SRC="$CACHE/accel-ppp-src"
+        ACCEL_BLD="$CACHE/accel-ppp-build"
+        if [ ! -d "$ACCEL_SRC/.git" ]; then
+            git clone --depth 1 https://github.com/accel-ppp/accel-ppp.git "$ACCEL_SRC" || true
+        fi
+        if [ -d "$ACCEL_SRC/.git" ]; then
+            if [ -n "$ACCEL_PPP_REF" ]; then
+                (cd "$ACCEL_SRC" && git fetch --depth 1 origin "$ACCEL_PPP_REF" && git checkout -q FETCH_HEAD) || log "Warning: Accel-PPP ref ${ACCEL_PPP_REF} checkout failed; using cached tree"
+            fi
+            mkdir -p "$ACCEL_BLD"
+            if ! (cd "$ACCEL_BLD" && cmake -DBUILD_IPOE_DRIVER=FALSE -DBUILD_VLAN_MON_DRIVER=FALSE -DRADIUS=TRUE -DSHAPER=TRUE -DLOG_PGSQL=FALSE -DNETSNMP=FALSE -DLUA=FALSE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr "$ACCEL_SRC" && make -j"$NPROC" && make DESTDIR="$ACCEL_STAGE" install); then
+                log "Warning: Accel-PPP build failed; continuing without PPPoE BRAS"
+            fi
+        fi
+    else
+        log "Warning: cmake/git not found; skipping optional Accel-PPP (PPPoE BRAS)"
+    fi
 fi
 if [ -x "$ACCEL_STAGE/usr/sbin/accel-pppd" ]; then
     log "Bundling Accel-PPP (accel-pppd + accel-cmd + plugins + RADIUS dicts) into SquashFS rootfs..."
-    mkdir -p "$ROOTFS_DIR/usr/sbin" "$ROOTFS_DIR/usr/bin" "$ROOTFS_DIR/usr/lib64/accel-ppp" "$ROOTFS_DIR/usr/share/accel-ppp" "$ROOTFS_DIR/var/log/accel-ppp"
+    mkdir -p "$ROOTFS_DIR/usr/sbin" "$ROOTFS_DIR/usr/bin" "$ROOTFS_DIR/usr/share/accel-ppp" "$ROOTFS_DIR/var/log/accel-ppp"
     bundle_bin_with_libs "$ACCEL_STAGE/usr/sbin/accel-pppd" "$ROOTFS_DIR/usr/sbin/accel-pppd"
     [ -x "$ACCEL_STAGE/usr/bin/accel-cmd" ] && bundle_bin_with_libs "$ACCEL_STAGE/usr/bin/accel-cmd" "$ROOTFS_DIR/usr/bin/accel-cmd"
-    for so in "$ACCEL_STAGE"/usr/lib64/accel-ppp/*.so; do
-        [ -f "$so" ] && bundle_bin_with_libs "$so" "$ROOTFS_DIR/usr/lib64/accel-ppp/$(basename "$so")"
+    for so in $(find "$ACCEL_STAGE" -type f -name '*.so' -path '*accel-ppp*' 2>/dev/null); do
+        rel="${so#"$ACCEL_STAGE"}"
+        bundle_bin_with_libs "$so" "$ROOTFS_DIR$rel"
     done
     [ -d "$ACCEL_STAGE/usr/share/accel-ppp" ] && cp -a "$ACCEL_STAGE/usr/share/accel-ppp/." "$ROOTFS_DIR/usr/share/accel-ppp/"
 fi
@@ -652,20 +715,12 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$ROOT/scripts/cve_kev_audit.py" ]
     cp "$ROOTFS_DIR/etc/openros/sbom.json" "$OUT/sbom-${RELEASE_VERSION}.cdx.json" 2>/dev/null || true
 fi
 
-# Generate self-signed TLS certificate for WebFig HTTPS (port 443)
-if command -v openssl >/dev/null 2>&1; then
-    log "Generating self-signed TLS certificate for WebFig HTTPS (port 443)..."
-    openssl req -x509 -newkey rsa:2048 -nodes \
-        -keyout "$ROOTFS_DIR/etc/openros/webfig.key" \
-        -out "$ROOTFS_DIR/etc/openros/webfig.crt" \
-        -days 3650 -subj "/CN=OpenROS-Rust" 2>/dev/null
-    chmod 600 "$ROOTFS_DIR/etc/openros/webfig.key"
-fi
+# No TLS certificate goes into the image: openrosd makes a key for each router on first boot.
 
 # Minimal /etc files for Dropbear SSH + BusyBox (root UID 0 locked; RouterOS users use UID 1000+)
 cat > "$ROOTFS_DIR/etc/passwd" <<'EOF'
 root:!:0:0:root:/root:/sbin/nologin
-admin::1000:1000:OpenROS Administrator:/run/openros-ssh/admin:/bin/openrosd-ssh-shell
+admin:*:1000:1000:OpenROS Administrator:/run/openros-ssh/admin:/bin/openrosd-ssh-shell
 EOF
 cat > "$ROOTFS_DIR/etc/group" <<'EOF'
 root:x:0:
@@ -697,67 +752,17 @@ export OPENROS_IPC_SOCKET=/run/openrosd.sock
 if [ "$1" = "-c" ] && [ -n "$2" ]; then
     case "$2" in
         /usr/libexec/sftp-server|/usr/lib/openssh/sftp-server|/usr/lib/sftp-server|internal-sftp)
-            exec /usr/lib/sftp-server -d /rw/files
+            # Accounts without the write policy get a read-only server. Any failure to ask the
+            # daemon counts as no.
+            if /bin/openrosd may-write </dev/null >/dev/null 2>&1; then
+                exec /usr/lib/sftp-server -d /rw/files
+            fi
+            exec /usr/lib/sftp-server -R -d /rw/files
             ;;
         scp\ *|/usr/bin/scp\ *)
-            # [N-16] Strictly allowlist standard scp flags (-f, -t, -r, -p, -d, -O, -v)
-            # and sandbox all file paths inside /rw/files (blocks -S/-o/-F and arbitrary file reads)
-            case "$2" in
-                *[\;\|\&\`\$\<\>\(\)\{\}\"\'\\]* )
-                    echo "error: invalid characters in scp command" >&2
-                    exit 1
-                    ;;
-            esac
-            mkdir -p /rw/files && cd /rw/files || exit 1
-            SCP_BIN="/usr/bin/scp"
-            [ -x "$SCP_BIN" ] || SCP_BIN="$(command -v scp 2>/dev/null || true)"
-            [ -x "$SCP_BIN" ] || { echo "error: scp not installed" >&2; exit 1; }
-            SCP_UPLOAD=0
-            set -f
-            # shellcheck disable=SC2086
-            set -- $2
-            set +f
-            CMD="$1"; shift
-            [ "$CMD" = "scp" ] || [ "$CMD" = "/usr/bin/scp" ] || { echo "error: invalid scp command" >&2; exit 1; }
-            PATH_COUNT=0
-            for tok in "$@"; do
-                case "$tok" in
-                    -f|-r|-p|-d|-O|-v) ;;
-                    -t) SCP_UPLOAD=1 ;;
-                    -*) echo "error: disallowed scp option '$tok'" >&2; exit 1 ;;
-                    *)
-                        PATH_COUNT=$((PATH_COUNT + 1))
-                        case "$tok" in
-                            *..*|-*) echo "error: path traversal not allowed" >&2; exit 1 ;;
-                            /*)
-                                case "$tok" in
-                                    /rw/files|/rw/files/*) ;;
-                                    *) echo "error: scp path must remain inside /rw/files" >&2; exit 1 ;;
-                                esac
-                                ;;
-                        esac
-                        REAL_P="$(readlink -f "$tok" 2>/dev/null || true)"
-                        if [ -n "$REAL_P" ]; then
-                            case "$REAL_P" in
-                                /rw/files|/rw/files/*) ;;
-                                *) echo "error: scp target escapes /rw/files" >&2; exit 1 ;;
-                            esac
-                        fi
-                        ;;
-                esac
-            done
-            [ "$PATH_COUNT" -ge 1 ] || { echo "error: missing scp target path" >&2; exit 1; }
-            # [N-14] Deny SCP uploads (-t) for read-only users
-            if [ "$SCP_UPLOAD" = "1" ]; then
-                CUR_USER="$(id -un 2>/dev/null || echo '')"
-                if [ -n "$CUR_USER" ] && [ "$CUR_USER" != "admin" ] && [ "$CUR_USER" != "root" ]; then
-                    if /bin/openrosd exec "/user print" 2>/dev/null | grep -E " ${CUR_USER}[[:space:]]+read([[:space:]]|$)" >/dev/null 2>&1; then
-                        echo "error: not enough permissions for upload" >&2
-                        exit 1
-                    fi
-                fi
-            fi
-            exec "$SCP_BIN" "$@"
+            # OR-02: Legacy scp passthrough is disabled to prevent `scp -S` / `scp -o` command execution.
+            echo "error: legacy scp is disabled for security; use sftp, WinBox Files, or WebFig Files" >&2
+            exit 1
             ;;
     esac
     exec /bin/openrosd exec "$2"
@@ -861,9 +866,19 @@ mkdir -p /dev/pts /rw/etc/openros /rw/etc/dropbear /rw/files /rw/packages /rw/up
 # /etc is a tmpfs overlay: keep the SSH host keys on /rw so they survive a reboot
 chmod 700 /rw/etc/openros /rw/etc/dropbear 2>/dev/null || true
 mount -o bind /rw/etc/dropbear /etc/dropbear 2>/dev/null || true
-chown 1000:1000 /rw/files 2>/dev/null || true
-chmod 750 /rw/files 2>/dev/null || true
+chmod 1777 /rw/files 2>/dev/null || true
+# Upgrade/extra-package staging is applied as root at boot: keep it root-only
+chmod 700 /rw/upgrade /rw/packages 2>/dev/null || true
+# Plaintext-LAN management window: open only until a config has been saved (first-boot
+# provisioning), closed on the next boot. Permanent opt-in: create
+# /rw/etc/openros/allow-insecure-lan. TLS/SSH/api-ssl listeners are unaffected.
+if [ -f /rw/etc/openros/config.json ]; then
+    rm -f /rw/etc/openros/bootstrap-open 2>/dev/null || true
+else
+    : > /rw/etc/openros/bootstrap-open 2>/dev/null || true
+fi
 chown -R 1000:1000 /run/openros-ssh/admin 2>/dev/null || true
+[ -f /etc/resolv.conf ] || : > /etc/resolv.conf 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 hostname OpenROS 2>/dev/null || true
 ip link set lo up 2>/dev/null || true
@@ -873,7 +888,40 @@ dmesg -n 1 2>/dev/null || true
 # Start local syslogd so no daemon syslog() call ever falls back to /dev/console (tty1)
 syslogd -O /run/openros-syslog.log -s 256 2>/dev/null || true
 
-echo "Booting OpenROS-Rust (Linux next-20261229)..."
+# A system upgrade replaces the kernel on the boot medium while the old one is still running,
+# and the new system image only carries modules for the new kernel. Reboot once into it. The
+# marker on /rw keeps this from repeating when the boot loader keeps starting another kernel.
+boot_kernel_release() {
+    off="$(busybox od -An -tu2 -j 526 -N 2 /mnt/iso/boot/vmlinuz 2>/dev/null | tr -d ' ')"
+    [ "${off:-0}" -gt 0 ] || return 0
+    dd if=/mnt/iso/boot/vmlinuz bs=1 skip=$((512 + off)) count=128 2>/dev/null | tr '\000' '\n' | head -n 1 | awk '{print $1}'
+}
+kernel_mark=/rw/upgrade/kernel-reboot
+run_release="$(uname -r)"
+disk_release="$(boot_kernel_release)"
+if [ "$disk_release" = "$run_release" ]; then
+    rm -f "$kernel_mark" 2>/dev/null || true
+elif [ -n "$disk_release" ] && [ ! -d "/lib/modules/$run_release" ] \
+    && [ -f /run/openros-persistent ] && [ ! -e /run/openros-rollback ] \
+    && ! grep -qw 'liveiso=1' /proc/cmdline && ! grep -q ' /mnt/iso iso9660 ' /proc/mounts; then
+    if [ "$(cat "$kernel_mark" 2>/dev/null)" != "$disk_release" ] \
+        && echo "$disk_release" > "$kernel_mark" && sync \
+        && [ "$(cat "$kernel_mark" 2>/dev/null)" = "$disk_release" ]; then
+        echo "OpenROS-Rust: rebooting once to start kernel $disk_release (running $run_release)"
+        busybox reboot -f
+        sleep 60
+    fi
+fi
+# Say so whenever the running kernel does not match what is installed.
+if { [ -n "$disk_release" ] && [ "$disk_release" != "$run_release" ]; } \
+    || { [ -e /proc/modules ] && [ ! -d "/lib/modules/$run_release" ]; }; then
+    msg="WARNING: running kernel $run_release (boot medium: ${disk_release:-unknown}) does not match the installed system; drivers may be missing"
+    echo "OpenROS-Rust: $msg"
+    busybox logger -t openros "$msg" 2>/dev/null || true
+    echo "$msg" > /rw/upgrade/last-status.txt 2>/dev/null || true
+fi
+
+echo "Booting OpenROS-Rust (Linux 7.3 LTS)..."
 
 # Safely autoload loadable PCI network driver modules (Chelsio, Mellanox, Intel XL710/E810, Broadcom, etc.)
 # Each driver probe runs asynchronously with a bounded wait so a faulty/hanging PCI NIC (e.g. firmware/mailbox hang)
@@ -881,6 +929,8 @@ echo "Booting OpenROS-Rust (Linux next-20261229)..."
 if ! grep -qw 'nomodprobe=1' /proc/cmdline 2>/dev/null && [ -d "/lib/modules/$(uname -r)" ]; then
     [ -f /rw/etc/openros/modprobe-blacklist.conf ] || printf '# OpenROS-Rust PCI module blacklist (e.g. blacklist cxgb4)\n' > /rw/etc/openros/modprobe-blacklist.conf
     : > /run/openros-pci-probe.log
+    MODPROBE_BIN="/sbin/modprobe"
+    [ -x "$MODPROBE_BIN" ] || MODPROBE_BIN="modprobe"
     PROBE_PIDS=""
     for devdir in /sys/bus/pci/devices/*; do
         [ -f "$devdir/class" ] || continue
@@ -896,7 +946,7 @@ if ! grep -qw 'nomodprobe=1' /proc/cmdline 2>/dev/null && [ -d "/lib/modules/$(u
         [ -n "$ALIAS" ] || continue
         (
             echo "[$(date +%H:%M:%S)] Probing PCI $SLOT ($ALIAS)..." >> /run/openros-pci-probe.log
-            if timeout -k 3 12 modprobe -q "$ALIAS" >> /run/openros-pci-probe.log 2>&1; then
+            if timeout -k 3 12 "$MODPROBE_BIN" -q "$ALIAS" >> /run/openros-pci-probe.log 2>&1; then
                 echo "[$(date +%H:%M:%S)] Loaded driver for PCI $SLOT" >> /run/openros-pci-probe.log
             else
                 echo "[$(date +%H:%M:%S)] Warning: probe for PCI $SLOT did not complete within 12s (continuing boot)" >> /run/openros-pci-probe.log
@@ -904,10 +954,11 @@ if ! grep -qw 'nomodprobe=1' /proc/cmdline 2>/dev/null && [ -d "/lib/modules/$(u
         ) &
         PROBE_PIDS="$PROBE_PIDS $!"
     done
-    # Wait up to 6 seconds for healthy SFP/enterprise NIC probes to finish before openrosd enumerates interfaces
+    # Wait up to 15 seconds (probe timeout is 12s) for SFP/enterprise NIC probes to finish
+    # before openrosd enumerates interfaces and replays saved config.
     if [ -n "$PROBE_PIDS" ]; then
         w=0
-        while [ "$w" -lt 6 ]; do
+        while [ "$w" -lt 15 ]; do
             STILL_RUNNING=0
             for p in $PROBE_PIDS; do
                 kill -0 "$p" 2>/dev/null && STILL_RUNNING=1
@@ -1048,15 +1099,12 @@ if [ -x /usr/lib/ipsec/charon ]; then
     ) &
 fi
 
-# Start Dropbear SSH server (TCP 22): always disallow root login (-w); disable blank passwords once admin password is set
+# Start Dropbear SSH server (TCP 22): always disallow root login (-w) and never allow blank passwords
 if [ -x /sbin/dropbear ]; then
     (
         set_oom_adj -500
         while true; do
-            DB_FLAGS="-F -E -R -w -p 22"
-            if [ ! -f /rw/etc/openros/.admin-password-set ]; then
-                DB_FLAGS="$DB_FLAGS -B"
-            fi
+            DB_FLAGS="-F -E -R -w -j -k -p 22"
             /sbin/dropbear $DB_FLAGS >/run/openros-ssh.log 2>&1 || true
             sleep 2
         done
@@ -1071,6 +1119,9 @@ if [ -d /etc/openros/packages.d ]; then
     done
 fi
 
+# The directory with this router's keys is for root only.
+mkdir -p /rw/etc/openros && chmod 700 /rw/etc/openros
+
 # Start unified OpenROS runtime daemon:
 # - Local CLI IPC (/run/openrosd.sock)
 # - WinBox (TCP 8291)
@@ -1080,7 +1131,6 @@ fi
 # - DNS Caching Proxy (UDP 53)
 # - Native DHCPv4 Server (UDP 67)
 (
-    export OPENROS_ALLOW_INSECURE_LAN=1
     set_oom_adj -500
     while true; do
         /bin/openrosd serve --socket /run/openrosd.sock >/run/openrosd.log 2>&1 || true
@@ -1130,7 +1180,7 @@ done
 EOF
 chmod +x "$ROOTFS_DIR/sbin/init"
 
-mksquashfs "$ROOTFS_DIR" "$OUT/system.sqfs" -comp xz -noappend -quiet
+mksquashfs "$ROOTFS_DIR" "$OUT/system.sqfs" -comp xz -noappend -quiet -reproducible
 
 if [ "${SKIP_ISO:-0}" = "1" ]; then
     log "Skipping ISO assembly (SKIP_ISO=1); preparing UEFI loader for .orospkg..."
@@ -1211,12 +1261,23 @@ KERNEL_VERSION=${KERNEL_VERSION}
 DESCRIPTION="OpenROS-Rust Core System (${RELEASE_VERSION})"
 EOF
 (cd "$PKG_STAGE" && sha256sum "${PKG_FILES[@]:2}" manifest.env > SHA256SUMS)
+openssl pkeyutl -sign -inkey "$PKG_SIGN_KEY" -rawin \
+    -in "$PKG_STAGE/SHA256SUMS" -out "$PKG_STAGE/SHA256SUMS.sig" \
+    || die "Failed to sign ${PKG_NAME} (key: $PKG_SIGN_KEY)"
+PKG_FILES+=(SHA256SUMS.sig)
 tar -cf "$OUT/$PKG_NAME" -C "$PKG_STAGE" "${PKG_FILES[@]}"
 rm -rf "$PKG_STAGE"
 
 QCOW2_NAME="${QCOW2_NAME:-openros-rust-${RELEASE_VERSION}-x86_64.qcow2}"
 QCOW2_BUILT=0
-if [ "${SKIP_QCOW2:-0}" != "1" ] && command -v qemu-img >/dev/null 2>&1 && command -v sfdisk >/dev/null 2>&1 && command -v mkfs.vfat >/dev/null 2>&1 && command -v mkfs.ext4 >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1; then
+QCOW2_MISSING=()
+if [ "${SKIP_QCOW2:-0}" != "1" ]; then
+    for c in qemu-img sfdisk mkfs.vfat mkfs.ext4 mcopy; do
+        command -v "$c" >/dev/null 2>&1 || QCOW2_MISSING+=("$c")
+    done
+    [ "${#QCOW2_MISSING[@]}" -eq 0 ] || log "Warning: skipping qcow2 image build (missing tools: ${QCOW2_MISSING[*]})"
+fi
+if [ "${SKIP_QCOW2:-0}" != "1" ] && [ "${#QCOW2_MISSING[@]}" -eq 0 ]; then
     QCOW2_SIZE_MB="${QCOW2_SIZE_MB:-2048}"
     log "Building Hybrid BIOS+UEFI cloud disk image (${QCOW2_NAME}, virtual ${QCOW2_SIZE_MB} MiB)..."
     QCOW2_STAGE="$OUT/.qcow2-stage.$$"

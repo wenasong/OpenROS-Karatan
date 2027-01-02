@@ -5,3 +5,6 @@
 *.qcow2
 .DS_Store
 
+contrib/docker/rw/
+
+__pycache__/

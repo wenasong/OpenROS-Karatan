@@ -11,6 +11,7 @@
 //! - [`dhcpv6`]: RFC 8415 pure-Rust async DHCPv6 server (IA_NA, IA_PD, DNS option 23)
 //! - [`vrrp`]: RFC 5798 VRRPv2/v3 wire codec & Master/Backup election state machine
 
+pub mod asn_enrich;
 pub mod capsman;
 pub mod dhcp_server;
 pub mod dhcpv6;

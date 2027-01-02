@@ -4,12 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Keeps files a running router stores under /rw in the temporary directory. For tests only.
+test-paths = []
+
 [dependencies]
+libc = "0.2"
 openros-auth = { path = "../openros-auth" }
 openros-backup = { path = "../openros-backup" }
 openros-daemons = { path = "../openros-daemons" }
 openros-firewall = { path = "../openros-firewall" }
 openros-model = { path = "../openros-model" }
+openros-pkgsig = { path = "../openros-pkgsig" }
 openros-qos = { path = "../openros-qos" }
 openros-routing = { path = "../openros-routing" }
 openros-store = { path = "../openros-store" }

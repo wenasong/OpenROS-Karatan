@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Dokumentasi — OpenROS-Karatan (v0.8.11)</title>
-  <meta name="description" content="Dokumentasi lengkap OpenROS-Karatan (fork OpenROS-Rust v0.8.11): Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), Lenovo M90n-1 IoT, WebFig, WinBox 4, dan REST API." />
+  <title>Dokumentasi — OpenROS-Karatan (v0.9.1)</title>
+  <meta name="description" content="Dokumentasi lengkap OpenROS-Karatan (fork OpenROS-Rust v0.9.1): Linux next-20261229, FTLC 0.5.10, pure-Rust I2C/SMBus M.2 power, 4G/5G WWAN (EM7430/DW5821e), Lenovo M90n-1 IoT, WebFig, WinBox 4, dan REST API." />
   <meta name="theme-color" content="#15100E" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; base-uri 'self'; object-src 'none';" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Dokumentasi — OpenROS-Karatan (v0.8.11)" />
-  <meta property="og:description" content="Panduan lengkap OpenROS-Karatan: Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, Lenovo M90n-1 IoT, CLI/WebFig/WinBox 4/REST API, dan security hardening v0.8.11." />
+  <meta property="og:title" content="Dokumentasi — OpenROS-Karatan (v0.9.1)" />
+  <meta property="og:description" content="Panduan lengkap OpenROS-Karatan: Linux next-20261229, FTLC 0.5.10, I2C/SMBus M.2 power, 4G/5G WWAN, Lenovo M90n-1 IoT, CLI/WebFig/WinBox 4/REST API, dan security hardening v0.9.1." />
   <meta property="og:url" content="https://github.com/wenasong/OpenROS-Karatan" />
   <meta property="og:image" content="https://dionipe.github.io/OpenROS-Rust/assets/og-image.png" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -373,7 +373,7 @@
           </svg>
           <span class="brand-wordmark">OpenROS<span>-Karatan</span></span>
         </a>
-        <span class="doc-badge">Docs v0.8.11</span>
+        <span class="doc-badge">Docs v0.9.1</span>
       </div>
       <nav class="nav-links" aria-label="Navigasi utama">
         <a href="index.html">Beranda</a>
@@ -443,7 +443,7 @@
       <section id="pengenalan">
         <h1>Dokumentasi OpenROS-Karatan</h1>
         <p>
-          <strong>OpenROS-Karatan</strong> adalah fork berfokus hardware dari <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener noreferrer"><strong>OpenROS-Rust</strong></a> (sinkron ke upstream <strong>v0.8.11</strong> — yang menggabungkan PR #28 FTLC/I2C/WWAN/M90n-1 ke upstream, penomoran build fork <code>0.8.11-WO-next-20261229</code>) yang ditulis dengan Rust (<code>#![forbid(unsafe_code)]</code>) di atas kernel <strong>Linux <code>next-20261229</code> (<code>7.4.0-next-20261229</code>)</strong>. Seluruh layanan manajemen, engine konfigurasi, dan protokol dikemas dalam satu biner statis multi-call (<code>openrosd</code>) plus 4 helper statis <strong>FTLC 0.5.10</strong> dengan konfigurasi persisten di partisi <code>/rw</code>.
+          <strong>OpenROS-Karatan</strong> adalah fork berfokus hardware dari <a href="https://github.com/dionipe/OpenROS-Rust" target="_blank" rel="noopener noreferrer"><strong>OpenROS-Rust</strong></a> (sinkron ke upstream <strong>v0.9.1</strong> — yang menggabungkan PR #28 FTLC/I2C/WWAN/M90n-1 ke upstream, penomoran build fork <code>0.9.1-WO-next-20261229</code>) yang ditulis dengan Rust (<code>#![forbid(unsafe_code)]</code>) di atas kernel <strong>Linux <code>next-20261229</code> (<code>7.4.0-next-20261229</code>)</strong>. Seluruh layanan manajemen, engine konfigurasi, dan protokol dikemas dalam satu biner statis multi-call (<code>openrosd</code>) plus 4 helper statis <strong>FTLC 0.5.10</strong> dengan konfigurasi persisten di partisi <code>/rw</code>.
         </p>
 
         <h3>Spesifikasi Minimum</h3>
@@ -481,7 +481,7 @@
       <section id="instalasi">
         <h2>Instalasi ISO &amp; Disk (BIOS / UEFI)</h2>
         <p>
-          Unduh file ISO dari halaman <a href="https://github.com/wenasong/OpenROS-Karatan/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Karatan Releases</a> (atau upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Rust Releases</a>), misalnya <code>openros-rust-0.8.11-WO-next-20261229-x86_64.iso</code> atau <code>openros-karatan-m90n-iot-0.8.11-WO-next-20261229-x86_64.iso</code> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
+          Unduh file ISO dari halaman <a href="https://github.com/wenasong/OpenROS-Karatan/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Karatan Releases</a> (atau upstream <a href="https://github.com/dionipe/OpenROS-Rust/releases/latest" target="_blank" rel="noopener noreferrer">OpenROS-Rust Releases</a>), misalnya <code>openros-rust-0.9.1-WO-next-20261229-x86_64.iso</code> atau <code>openros-karatan-m90n-iot-0.9.1-WO-next-20261229-x86_64.iso</code> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>), lalu boot VM atau mesin fisik menggunakan ISO tersebut.
           OpenROS-Karatan mendukung boot <strong>Legacy BIOS (ISOLINUX)</strong> maupun <strong>UEFI (GRUB2)</strong>.
         </p>
 
@@ -510,7 +510,7 @@
         <h3 id="cloud-init">Instalasi Cloud Image (.qcow2 &amp; Cloud-Init — Proxmox VE / IDVE / KVM)</h3>
         <p>
           Untuk deployment cepat di hypervisor (<strong>Proxmox VE</strong>, <strong>IDVE</strong>, <strong>KVM/QEMU</strong>, atau <strong>OpenStack</strong>),
-          unduh image cloud <code>openros-rust-0.8.11-x86_64.qcow2</code> (atau build fork <code>0.8.11-WO-next-20261229</code>, Hybrid BIOS + UEFI, dilengkapi <strong>QEMU Guest Agent</strong>, auto-resize partisi <code>/rw</code>, dan <strong>Native Cloud-Init</strong> tanpa Python).
+          unduh image cloud <code>openros-rust-0.8.11-x86_64.qcow2</code> (atau build fork <code>0.9.1-WO-next-20261229</code>, Hybrid BIOS + UEFI, dilengkapi <strong>QEMU Guest Agent</strong>, auto-resize partisi <code>/rw</code>, dan <strong>Native Cloud-Init</strong> tanpa Python).
         </p>
         <ol>
           <li>Impor file <code>openros-rust-0.8.11-x86_64.qcow2</code> sebagai disk VM dan tambahkan drive <strong>Cloud-Init (<code>cidata</code> / <code>config-2</code>)</strong>.</li>
@@ -995,7 +995,7 @@
       <section id="m90n-iot">
         <h2>Lenovo ThinkCentre M90n-1 Nano IoT Bare-Metal Profile</h2>
         <p>
-          Profil build bare-metal khusus <strong>Lenovo ThinkCentre M90n-1 Nano IoT</strong> (Whiskey Lake-U fanless, Machine Types <code>11AH</code>/<code>11AJ</code>/<code>11AM</code>/<code>11AS</code>) melalui <code>bash image/build-m90n-iot.sh</code> menghasilkan Hybrid BIOS/UEFI <strong>ISO</strong>, image <strong>Direct-Flash USB</strong> GPT UEFI (<code>-usb.img</code> / <code>-usb.img.xz</code>), dan paket upgrade <strong><code>.orospkg</code></strong> dengan penomoran <strong><code>0.8.11-WO-next-20261229</code></strong> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>).
+          Profil build bare-metal khusus <strong>Lenovo ThinkCentre M90n-1 Nano IoT</strong> (Whiskey Lake-U fanless, Machine Types <code>11AH</code>/<code>11AJ</code>/<code>11AM</code>/<code>11AS</code>) melalui <code>bash image/build-m90n-iot.sh</code> menghasilkan Hybrid BIOS/UEFI <strong>ISO</strong>, image <strong>Direct-Flash USB</strong> GPT UEFI (<code>-usb.img</code> / <code>-usb.img.xz</code>), dan paket upgrade <strong><code>.orospkg</code></strong> dengan penomoran <strong><code>0.9.1-WO-next-20261229</code></strong> (rilis terpublikasi terakhir: <code>v0.8.1-WO-next-20261229</code>).
         </p>
         <ul>
           <li><strong>Kernel Monolitik (<code>CONFIG_MODULES=n</code>)</strong>: <code>7.4.0-next-20261229-openros-m90n-iot</code> dengan built-in Intel I219-LM (<code>e1000e</code>), Realtek RTL8111H &amp; RTL8125B (<code>r8169</code> + <code>rtl_nic</code>), SE30 IO Box 2× RTL8153B (<code>r8152</code>), dual M.2 NVMe (<code>nvme</code> + <code>nvme_hwmon</code>), dual front RS-232 (<code>ttyS0</code>/<code>ttyS1</code>), sensor termal fanless (<code>coretemp</code>, <code>int340x_thermal</code>), I2C/SMBus + GPIO expander, driver 4G/5G WWAN, Intel TCO watchdog, dan TPM 2.0.</li>
@@ -1007,7 +1007,7 @@
           <pre><code># Flash Direct-USB Image ke flashdisk (ganti /dev/sdX!)
 xz -dc build/openros-karatan-m90n-iot-*-x86_64-usb.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 
-# Atau bangun ulang image M90n-1 IoT dari source (0.8.11-WO-next-20261229)
+# Atau bangun ulang image M90n-1 IoT dari source (0.9.1-WO-next-20261229)
 bash image/build-m90n-iot.sh
 
 # Instalasi langsung ke SSD M.2 internal dari live boot
@@ -1137,7 +1137,7 @@ sudo bash image/rbmap2nd/netboot-server.sh eth0 build/openros-karatan-rbmap2nd-*
         </ul>
         <div class="code-wrap">
           <div class="code-hdr"><span>SCP dari Host</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
-          <pre><code>scp openros-rust-0.8.11-WO-next-20261229-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
+          <pre><code>scp openros-rust-0.9.1-WO-next-20261229-x86_64.orospkg admin@&lt;IP-ROUTER&gt;:/files/</code></pre>
         </div>
       </section>
 
@@ -1251,10 +1251,10 @@ sudo bash image/rbmap2nd/netboot-server.sh eth0 build/openros-karatan-rbmap2nd-*
         <p>
           Setiap image OpenROS-Karatan menanamkan <strong>CycloneDX 1.5 SBOM</strong> (<code>/etc/openros/sbom.json</code>) yang memetakan seluruh <strong>Rust crates</strong> (<code>Cargo.lock</code>), <strong>daemon &amp; shared library sistem</strong> (<code>openssl</code>, <code>curl</code>, <code>glibc</code>, <code>dropbear</code>, <code>bird3</code>, <code>frr</code>, <code>accel-ppp</code>, <code>strongswan</code>, <code>nftables</code>, dll.), serta <strong>Linux <code>next-20261229</code> Kernel</strong>.
         </p>
-        <h3>Security Hardening, Live Update &amp; Hardware Platform (v0.8.2–v0.8.11)</h3>
+        <h3>Security Hardening, Live Update &amp; Hardware Platform (v0.8.2–v0.9.1)</h3>
         <ul>
           <li><strong>31-Finding Security Audit Remediation (<code>59c3156</code> — 2 Critical, 11 High, 14 Medium, 4 Low)</strong>: Stamping <code>owner</code> WinBox Traffic Monitor + <code>Engine::with_event_script_guard()</code> untuk blokir mutasi <code>/user</code> di seluruh event script; validasi filename/HTTPS allowlist &amp; <code>SHA256SUMS</code> <strong>fail-closed</strong> pada package updater + <code>tar -tvf</code> &amp; <code>SHA256SUMS</code> wajib di PID 1 initramfs; parser <code>scp</code> allowlist <code>/rw/files</code> (<code>0750</code>) + <code>0700</code> <code>/rw/etc/{openros,dropbear}</code>; gerbang <code>Policy::Policy</code> pada REST trailing-slash, <code>generic/container/*</code>, <code>system/package/update/*</code>, &amp; WinBox <code>[146]</code>; redaksi penuh <code>/export</code> (<code>show-sensitive</code> butuh <code>Policy::Sensitive</code>); CSPRNG <code>/rw/etc/openros/.radius-local-secret</code> (<code>0600</code>); lockout IP pada ROSAPI &amp; <code>/userman/api/customer</code>; batas ronde PBKDF2/SHA-crypt + salt CSPRNG; proteksi DIMM SPD I2C (<code>0x50..=0x57</code>), batas delay M.2 (<code>5s</code>/<code>15s</code>), &amp; timeout WWAN 15 detik; 15 mitigasi eksploit kernel + <code>MAGIC_SYSRQ</code>/<code>KEXEC</code>/<code>PROC_KCORE</code> nonaktif; FTLC <code>v0.5.10</code> SHA-256 terpin di CI; dan audit <code>cve_kev_audit.py</code> <strong>fail-closed</strong>.</li>
-          <li><strong>FTLC Native Helpers, Pure-Rust I2C/SMBus &amp; M.2 Power, 4G/5G WWAN &amp; Lenovo M90n-1 IoT Profile (v0.8.11 — PR #28, @wenasong)</strong>: Resmi tergabung ke upstream — mencakup pipeline default FTLC (<code>native/build-ftlc.sh</code> / <code>bench-ftlc.sh</code>), <code>openros-sys::i2c</code> + <code>boot-init</code> M.2 power replay + SMBus <code>/system health</code>, <code>openros-sys::wwan</code> + <code>/interface lte</code> &amp; <code>apn</code> (EM7430, DW5821e, 5G MHI/IOSM/T7XX), HTTP <code>GET</code> guard <code>fcc-unlock</code>/<code>m2-power-on</code>, redaksi <code>password</code> APN, profil bare-metal Lenovo M90n-1 IoT, serta perbaikan fallback rootless <code>OPENROS_RUST_CACHE</code> di <code>scripts/cve_kev_audit.py</code>.</li>
+          <li><strong>FTLC Native Helpers, Pure-Rust I2C/SMBus &amp; M.2 Power, 4G/5G WWAN &amp; Lenovo M90n-1 IoT Profile (v0.9.1 — PR #28, @wenasong)</strong>: Resmi tergabung ke upstream — mencakup pipeline default FTLC (<code>native/build-ftlc.sh</code> / <code>bench-ftlc.sh</code>), <code>openros-sys::i2c</code> + <code>boot-init</code> M.2 power replay + SMBus <code>/system health</code>, <code>openros-sys::wwan</code> + <code>/interface lte</code> &amp; <code>apn</code> (EM7430, DW5821e, 5G MHI/IOSM/T7XX), HTTP <code>GET</code> guard <code>fcc-unlock</code>/<code>m2-power-on</code>, redaksi <code>password</code> APN, profil bare-metal Lenovo M90n-1 IoT, serta perbaikan fallback rootless <code>OPENROS_RUST_CACHE</code> di <code>scripts/cve_kev_audit.py</code>.</li>
           <li><strong>Live Package Update Progress &amp; Cancel (v0.8.10)</strong>: Polling <code>curl</code> non-blocking dengan <code>Content-Length</code>, persentase, kecepatan (<code>MiB/s</code>), verifikasi SHA-256, dan pembatalan global (<strong>Cancel</strong> / <code>Ctrl+C</code>) di CLI/SSH/PTY, WinBox 4 (<code>[24, 24]</code>), dan WebFig (<code>System → Packages → Check For Updates</code>, <code>GET /rest/system/package/update/status</code>, <code>POST /rest/system/package/update/action</code>).</li>
           <li><strong>Event-Script User-Mgmt Lock, Log Masking, Self-Group Lock &amp; Persistent SSH Host Keys (v0.8.9 — PR #27, @idpanyoet)</strong>: Memblokir mutasi <code>/user</code> dan <code>/user/group</code> dari <code>scheduler</code>, <code>netwatch</code>, dan <code>traffic-monitor</code>; menyamarkan rahasia di dalam parameter skrip pada <code>/log</code>; mencegah akun mengubah <code>group</code> dirinya sendiri; serta bind-mount <code>/rw/etc/dropbear</code> → <code>/etc/dropbear</code> agar SSH host keys bertahan lintas reboot (juga dimirror ke <code>image/build-m90n-iot.sh</code>).</li>
           <li><strong>REST API HTTP <code>GET</code> Read-Only Enforcement (v0.8.8)</strong>: Menolak setiap permintaan <code>GET /rest/...</code> yang mengandung <code>=</code> atau segmen mutasi/aksi (<code>add</code>, <code>set</code>, <code>remove</code>, <code>enable</code>, <code>disable</code>, <code>reboot</code>, <code>fcc-unlock</code>, <code>m2-power-on</code>, dll.) dengan <code>405 Method Not Allowed</code>.</li>
@@ -1404,7 +1404,7 @@ safe-mode release
 /redo</code></pre>
         </div>
 
-        <h3>Build ISO, USB IMG &amp; Paket dari Source (<code>0.8.11-WO-next-20261229</code>)</h3>
+        <h3>Build ISO, USB IMG &amp; Paket dari Source (<code>0.9.1-WO-next-20261229</code>)</h3>
         <p>Pada host Linux x86_64 dengan toolchain Rust (<code>x86_64-unknown-linux-musl</code>) dan <code>ftlc 0.5.10</code> (atau fallback <code>musl-gcc</code>/<code>gcc</code>/<code>clang</code>):</p>
         <div class="code-wrap">
           <div class="code-hdr"><span>Bash</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
@@ -1413,7 +1413,7 @@ cd OpenROS-Karatan
 bash native/build-ftlc.sh
 OPENROS_TORCH_CAP_BIN="$PWD/build/native/openros-torch-cap" cargo test --workspace
 
-# Bangun ISO BIOS/UEFI generik + paket upgrade core (.orospkg) -> 0.8.11-WO-next-20261229
+# Bangun ISO BIOS/UEFI generik + paket upgrade core (.orospkg) -> 0.9.1-WO-next-20261229
 sudo bash image/build.sh
 
 # Bangun image Lenovo ThinkCentre M90n-1 Nano IoT (ISO + Direct-Flash USB .img/.img.xz + .orospkg)

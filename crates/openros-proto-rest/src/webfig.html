@@ -129,10 +129,17 @@ a{color:var(--accent);text-decoration:none}
 .filter-box.open{display:inline-flex}
 .filter-box input{padding:3px 8px;border:1px solid var(--border);border-radius:5px;background:var(--bg-subtle);width:200px;outline:none}
 .filter-box input:focus{border-color:var(--accent);background:var(--bg-surface)}
+.tbl-pager{position:sticky;bottom:0;left:0;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg-surface);border-top:1px solid var(--border);font-size:12px;font-variant-numeric:tabular-nums}
 .items-count{margin-left:auto;font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 /* Workspace split (content + right context panel) */
-#workspace{flex:1;display:flex;min-height:0;overflow:hidden;background:var(--bg-surface)}
+#workspace{position:relative;flex:1;display:flex;min-height:0;overflow:hidden;background:var(--bg-surface)}
 #content-pane{flex:1;overflow:auto;position:relative;min-width:0}
+#workspace.loading > #content-pane{opacity:.45;transition:opacity .15s}
+#load-ind{display:none;position:absolute;top:56px;left:50%;transform:translateX(-50%);z-index:20;align-items:center;gap:9px;padding:8px 14px;background:var(--bg-surface);border:1px solid var(--border);border-radius:7px;box-shadow:0 4px 14px rgba(0,0,0,.14);font-size:12px;color:var(--text-strong)}
+#workspace.loading > #load-ind{display:flex}
+#load-ind i{width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){#load-ind i{animation:pulse 1.6s ease-in-out infinite}}
 #right-panel{width:196px;min-width:196px;background:var(--bg-subtle);border-left:1px solid var(--border);padding:10px 10px;overflow-y:auto;display:flex;flex-direction:column;gap:14px}
 #right-panel.hidden{display:none}
 .rp-sec-title{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--text-strong);margin-bottom:5px;padding:0 4px}
@@ -340,6 +347,7 @@ a{color:var(--accent);text-decoration:none}
     <!-- Content + Right Context Panel -->
     <div id="workspace">
       <div id="content-pane"></div>
+      <div id="load-ind" role="status"><i></i><span></span></div>
       <aside id="right-panel"></aside>
     </div>
   </div>
@@ -380,7 +388,7 @@ a{color:var(--accent);text-decoration:none}
 </pre>
   <div id="term-in-row">
     <span id="term-prompt">[admin@OpenROS] &gt;</span>
-    <input id="term-in" placeholder="Enter command..." onkeydown="termKey(event)">
+    <input id="term-in" placeholder="Enter command..." onkeydown="termKey(event)" oninput="if(termPager) this.value=''">
   </div>
 </div>
 
@@ -495,10 +503,15 @@ const VIEWS = {
     title:'Interfaces', icon:'iface',
     tabs:[
       { id:'all', label:'Interface', kind:'live_ifaces', filterType:null },
-      { id:'list', label:'Interface List', endpoint:'/rest/interface/list', noEdit:true, cols:[
+      { id:'list', label:'Interface List', endpoint:'/rest/interface/list', cols:[
         {k:'name',l:'Name'},{k:'include',l:'Include'},{k:'exclude',l:'Exclude'},{k:'comment',l:'Comment'}
       ], fields:[
         {k:'name',l:'Name',req:true},{k:'include',l:'Include'},{k:'exclude',l:'Exclude'},{k:'comment',l:'Comment'}
+      ]},
+      { id:'list-member', label:'Interface List Member', endpoint:'/rest/interface/list/member', cols:[
+        {k:'list',l:'List'},{k:'interface',l:'Interface'},{k:'comment',l:'Comment'}
+      ], fields:[
+        {k:'list',l:'List',req:true,def:'WAN'},{k:'interface',l:'Interface',req:true,def:'eth0'},{k:'comment',l:'Comment'}
       ]},
       { id:'ether', label:'Ethernet', kind:'live_ifaces', filterType:'ether' },
       { id:'bridge', label:'Bridge', endpoint:'/rest/interface/bridge', cols:[
@@ -752,25 +765,28 @@ const VIEWS = {
       { id:'profiles', label:'Server Profiles', endpoint:'/rest/generic/ip/hotspot/profile', cols:[
         {k:'name',l:'Name'},{k:'hotspot-address',l:'Hotspot Address'},{k:'dns-name',l:'DNS Name'},{k:'html-directory',l:'HTML Dir'},{k:'login-by',l:'Login By'},{k:'use-radius',l:'Use RADIUS'}
       ], fields:[
-        {k:'name',l:'Name',req:true,def:'hsprof1'},{k:'hotspot-address',l:'Hotspot Address',placeholder:'10.5.50.1'},{k:'dns-name',l:'DNS Name',placeholder:'hotspot.openros.local'},{k:'html-directory',l:'HTML Directory',def:'hotspot'},{k:'login-by',l:'Login By',def:'cookie,http-chap,http-pap'},{k:'http-cookie-lifetime',l:'Cookie Lifetime',def:'3d'},{k:'use-radius',l:'Use RADIUS (User Manager)',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true,def:'hsprof1'},{k:'hotspot-address',l:'Hotspot Address',placeholder:'10.5.50.1'},{k:'dns-name',l:'DNS Name',placeholder:'hotspot.openros.local'},{k:'html-directory',l:'HTML Directory',def:'hotspot'},{k:'login-by',l:'Login By (cookie,http-chap,http-pap,mac-cookie,mac)',def:'cookie,http-chap,http-pap'},{k:'http-cookie-lifetime',l:'Cookie Lifetime',def:'3d'},{k:'use-radius',l:'Use RADIUS (User Manager)',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
       ]},
       { id:'users', label:'Users', endpoint:'/rest/generic/ip/hotspot/user', cols:[
         {k:'name',l:'Name'},{k:'server',l:'Server'},{k:'profile',l:'Profile'},{k:'address',l:'Address'},{k:'mac-address',l:'MAC Address'},{k:'limit-uptime',l:'Limit Uptime'},{k:'disabled',l:'Disabled'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'name',l:'Name',req:true},{k:'password',l:'Password'},{k:'server',l:'Server',def:'all'},{k:'profile',l:'Profile',def:'default'},{k:'address',l:'Static IP (optional)'},{k:'mac-address',l:'MAC Address (optional)'},{k:'limit-uptime',l:'Limit Uptime (e.g. 1h)'},{k:'disabled',l:'Disabled',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true},{k:'password',l:'Password',type:'password'},{k:'server',l:'Server',def:'all'},{k:'profile',l:'Profile',def:'default'},{k:'address',l:'Static IP (optional)'},{k:'mac-address',l:'MAC Address (optional)'},{k:'limit-uptime',l:'Limit Uptime (e.g. 1h)'},{k:'disabled',l:'Disabled',type:'select',opts:['no','yes']},{k:'comment',l:'Comment'}
       ]},
       { id:'user_profiles', label:'User Profiles', endpoint:'/rest/generic/ip/hotspot/user/profile', cols:[
-        {k:'name',l:'Name'},{k:'address-pool',l:'Address Pool'},{k:'shared-users',l:'Shared Users'},{k:'rate-limit',l:'Rate Limit (rx/tx)'},{k:'session-timeout',l:'Session Timeout'},{k:'idle-timeout',l:'Idle Timeout'}
+        {k:'name',l:'Name'},{k:'address-pool',l:'Address Pool'},{k:'address-list',l:'Address List'},{k:'shared-users',l:'Shared Users'},{k:'rate-limit',l:'Rate Limit (rx/tx)'},{k:'session-timeout',l:'Session Timeout'},{k:'idle-timeout',l:'Idle Timeout'},{k:'add-mac-cookie',l:'Add MAC Cookie'},{k:'mac-cookie-timeout',l:'MAC Cookie Timeout'}
       ], fields:[
-        {k:'name',l:'Name',req:true},{k:'address-pool',l:'Address Pool',def:'none'},{k:'shared-users',l:'Shared Users',def:'1'},{k:'rate-limit',l:'Rate Limit (rx/tx)',placeholder:'5M/10M'},{k:'session-timeout',l:'Session Timeout',placeholder:'1d'},{k:'idle-timeout',l:'Idle Timeout',def:'none'},{k:'keepalive-timeout',l:'Keepalive Timeout',def:'2m'},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true},{k:'address-pool',l:'Address Pool',def:'none'},{k:'address-list',l:'Address List',placeholder:'staff'},{k:'shared-users',l:'Shared Users',def:'1'},{k:'rate-limit',l:'Rate Limit (rx/tx)',placeholder:'5M/10M'},{k:'session-timeout',l:'Session Timeout',placeholder:'1d'},{k:'idle-timeout',l:'Idle Timeout',def:'none'},{k:'keepalive-timeout',l:'Keepalive Timeout',def:'2m'},{k:'add-mac-cookie',l:'Add MAC Cookie',type:'select',opts:['','yes','no'],def:'yes'},{k:'mac-cookie-timeout',l:'MAC Cookie Timeout',def:'3d'},{k:'comment',l:'Comment'}
       ]},
       { id:'active', label:'Active', endpoint:'/rest/generic/ip/hotspot/active', cols:[
-        {k:'user',l:'User'},{k:'address',l:'Address'},{k:'mac-address',l:'MAC Address'},{k:'server',l:'Server'},{k:'login-by',l:'Login By'},{k:'radius',l:'RADIUS'}
+        {k:'user',l:'User'},{k:'address',l:'Address'},{k:'mac-address',l:'MAC Address'},{k:'server',l:'Server'},{k:'login-by',l:'Login By'},{k:'address-list',l:'Address List'},{k:'radius',l:'RADIUS'}
       ], fields:[
         {k:'user',l:'User',req:true},{k:'address',l:'IP Address',req:true},{k:'server',l:'Server',def:'hotspot1'}
       ]},
       { id:'hosts', label:'Hosts', endpoint:'/rest/ip/hotspot/hosts', readonly:true, cols:[
         {k:'mac-address',l:'MAC Address'},{k:'address',l:'Address'},{k:'to-address',l:'To Address'},{k:'server',l:'Server'},{k:'authorized',l:'Authorized'},{k:'bypassed',l:'Bypassed'}
+      ]},
+      { id:'cookies', label:'Cookies', endpoint:'/rest/generic/ip/hotspot/cookie', noEdit:true, cols:[
+        {k:'user',l:'User'},{k:'mac-address',l:'MAC Address'},{k:'mac-cookie',l:'MAC Cookie'},{k:'expires-in',l:'Expires In (s)'}
       ]},
       { id:'bindings', label:'IP Bindings', endpoint:'/rest/generic/ip/hotspot/ip-binding', cols:[
         {k:'mac-address',l:'MAC Address'},{k:'address',l:'Address'},{k:'to-address',l:'To Address'},{k:'server',l:'Server'},{k:'type',l:'Type'},{k:'disabled',l:'Disabled'},{k:'comment',l:'Comment'}
@@ -903,16 +919,21 @@ const VIEWS = {
 
   'ip/pool': {
     title:'IP Pool', icon:'ip',
-    tabs:[{ id:'pools', label:'Pools', endpoint:'/rest/ip/pool', cols:[
-      {k:'name',l:'Name'},{k:'ranges',l:'Addresses'},{k:'next-pool',l:'Next Pool'}
-    ], fields:[
-      {k:'name',l:'Name',req:true,def:'pool1'},{k:'ranges',l:'Addresses',req:true,placeholder:'192.168.88.10-192.168.88.250'},{k:'next-pool',l:'Next Pool'}
-    ]}]
+    tabs:[
+      { id:'pools', label:'Pools', endpoint:'/rest/ip/pool', cols:[
+        {k:'name',l:'Name'},{k:'ranges',l:'Addresses'},{k:'next-pool',l:'Next Pool'},{k:'total',l:'Total'},{k:'used',l:'Used'},{k:'available',l:'Available'},{k:'comment',l:'Comment'}
+      ], fields:[
+        {k:'name',l:'Name',req:true,def:'pool1'},{k:'ranges',l:'Addresses',req:true,placeholder:'192.168.88.10-192.168.88.250'},{k:'next-pool',l:'Next Pool'},{k:'comment',l:'Comment'}
+      ]},
+      { id:'used', label:'Used', endpoint:'/rest/ip/pool/used', readonly:true, cols:[
+        {k:'pool',l:'Pool'},{k:'address',l:'Address'},{k:'owner',l:'Owner'},{k:'info',l:'Info'}
+      ]}
+    ]
   },
 
   'ip/routes': {
     title:'Route List', icon:'ip',
-    tabs:[{ id:'routes', label:'Routes', endpoint:'/rest/ip/route', cols:[
+    tabs:[{ id:'routes', label:'Routes', endpoint:'/rest/ip/route', pagedEndpoint:'/rest/webfig/routes', cols:[
       {k:'dst-address',l:'Dst. Address'},{k:'gateway',l:'Gateway'},{k:'distance',l:'Distance'},{k:'routing-table',l:'Routing Table'},{k:'comment',l:'Comment'}
     ], fields:[
       {k:'dst-address',l:'Dst. Address',req:true,def:'0.0.0.0/0'},{k:'gateway',l:'Gateway',req:true},{k:'distance',l:'Distance',def:'1'},{k:'comment',l:'Comment'}
@@ -946,11 +967,14 @@ const VIEWS = {
     title:'CGNAT — Deterministic PBA (IP Pool)', icon:'ip',
     tabs:[
       { id:'profiles', label:'PBA Profiles', endpoint:'/rest/generic/ip/firewall/cgnat-pba', cols:[
-        {k:'name',l:'Name'},{k:'private-pool',l:'Private Pool / CIDR'},{k:'public-pool',l:'Public IP Pool / CIDR'},{k:'out-interface',l:'Out Interface'},{k:'port-start',l:'Port Start'},{k:'port-end',l:'Port End'},{k:'block-size',l:'Block Size'},{k:'disabled',l:'Disabled'}
+        {k:'name',l:'Name'},{k:'private-pool',l:'Private Pool / CIDR'},{k:'public-pool',l:'Public IP Pool / CIDR'},{k:'public-pool-mode',l:'Pool Mode'},{k:'drain-public-ips',l:'Draining IPs'},{k:'out-interface',l:'Out Interface'},{k:'block-size',l:'Block Size'},{k:'disabled',l:'Disabled'}
       ], fields:[
         {k:'name',l:'Profile Name',req:true,def:'cgnat-isp1'},
         {k:'private-pool',l:'Private Pool / CIDR (or /ip pool name)',req:true,def:'100.64.0.0/24',placeholder:'100.64.0.0/22 or pool-cgnat-priv'},
         {k:'public-pool',l:'Public IP Pool / CIDR (or /ip pool name)',req:true,def:'203.0.113.1-203.0.113.4',placeholder:'203.0.113.0/28 or pool-public'},
+        {k:'public-pool-mode',l:'Public Pool Mode (DANOS)',type:'select',opts:['routed','on-link']},
+        {k:'drain-public-ips',l:'Graceful Drain Public IPs (optional)',def:'',placeholder:'e.g. 203.0.113.1 (drains existing sessions)'},
+        {k:'proxy-arp',l:'Proxy-ARP (on-link only)',type:'select',opts:['no','yes']},
         {k:'out-interface',l:'Out Interface (WAN)',def:'ether1'},
         {k:'port-start',l:'Port Start',def:'1024'},
         {k:'port-end',l:'Port End',def:'65535'},
@@ -1222,7 +1246,7 @@ const VIEWS = {
     ],
     actions:[
       { label:'Check For Updates', fn:()=>{ switchSubTab('update'); runPkgUpdateAction('check'); } },
-      { label:'Reboot to Apply', danger:true, fn:()=>confirmExec('Reboot to apply scheduled packages?','/system reboot') }
+      { label:'Apply Changes', danger:true, fn:()=>confirmExec('Verify uploaded packages and reboot to apply changes?','/system package apply-changes') }
     ],
     configs:[{ label:'Upload .orospkg in Files', fn:()=>navigate('files') }]
   },
@@ -1354,7 +1378,7 @@ const VIEWS = {
       { id:'routers', label:'Routers (NAS)', endpoint:'/rest/generic/user-manager/router', cols:[
         {k:'name',l:'Name'},{k:'address',l:'Address'},{k:'shared-secret',l:'Shared Secret'},{k:'coa-port',l:'CoA Port'},{k:'comment',l:'Comment'}
       ], fields:[
-        {k:'name',l:'Name',req:true,def:'router1'},{k:'address',l:'IP Address',req:true,def:'127.0.0.1'},{k:'shared-secret',l:'Shared Secret',req:true,placeholder:'Enter strong shared secret'},{k:'coa-port',l:'CoA Port',def:'3799'},{k:'comment',l:'Comment'}
+        {k:'name',l:'Name',req:true,def:'router1'},{k:'address',l:'IP Address',req:true,def:'127.0.0.1'},{k:'shared-secret',l:'Shared Secret',def:''},{k:'coa-port',l:'CoA Port',def:'3799'},{k:'comment',l:'Comment'}
       ]},
       { id:'groups', label:'Groups', endpoint:'/rest/generic/user-manager/group', cols:[
         {k:'name',l:'Name'},{k:'outer-auths',l:'Outer Auths'},{k:'inner-auths',l:'Inner Auths'}
@@ -1456,6 +1480,12 @@ let selectedIds = new Set();
 let sortCol = null;
 let sortAsc = true;
 let filterText = '';
+// Server-side paging (tabs with pagedEndpoint)
+const PAGE_SIZE = 200;
+let pageOffset = 0;
+let pageTotal = 0;
+let pageSeq = 0;
+let pageTimer = null;
 let filterOpen = false;
 let overviewData = null;
 let prevRates = {}; // name -> { rx_bytes, tx_bytes, rx_packets, tx_packets, ts, rx_bps, tx_bps, rx_pps, tx_pps }
@@ -1637,6 +1667,7 @@ function navigate(viewId, subTabId=null){
   selectedIds.clear();
   sortCol = null;
   filterText = '';
+  pageOffset = 0;
   // Expand parent group if applicable
   for(const n of NAV){
     if(n.children && n.children.some(c=>c.id===viewId)) openGroups.add(n.id);
@@ -1654,6 +1685,7 @@ function switchSubTab(subId){
   currentSubTabId = subId;
   selectedIds.clear();
   sortCol = null;
+  pageOffset = 0;
   const v = VIEWS[currentViewId];
   location.hash = '#' + currentViewId + (v.tabs.length>1 ? ':'+currentSubTabId : '');
   renderSubTabs();
@@ -1705,7 +1737,7 @@ function renderActionBar(){
       <div class="sw ${filterOpen?'on':''}"></div><span>Filter</span>
     </div>
     <div class="filter-box ${filterOpen?'open':''}">
-      <input id="tbl-filter" value="${esc(filterText)}" placeholder="Filter rows..." oninput="filterText=this.value;renderTableBody()">
+      <input id="tbl-filter" value="${esc(filterText)}" placeholder="Filter rows..." oninput="filterText=this.value;applyFilter()">
     </div>
     <span class="items-count" id="items-count">${currentRows.length} items</span>
   `;
@@ -1716,7 +1748,63 @@ function toggleFilterBox(){
   if(!filterOpen) filterText = '';
   renderActionBar();
   if(filterOpen){ const i=document.getElementById('tbl-filter'); if(i) i.focus(); }
-  else renderTableBody();
+  else applyFilter();
+}
+
+function applyFilter(){
+  if(!activeTabSpec().pagedEndpoint) return renderTableBody();
+  // Wait for a pause in typing: every request reads the whole table on the router
+  clearTimeout(pageTimer);
+  pageTimer = setTimeout(() => gotoPage(0), 300);
+}
+
+// Load one page of a server-paged table. Returns false when a newer request replaced this one.
+async function loadPage(){
+  const tab = activeTabSpec();
+  const seq = ++pageSeq;
+  const qs = new URLSearchParams({ offset: pageOffset, limit: PAGE_SIZE });
+  const f = filterText.trim();
+  if(f) qs.set('q', f);
+  if(sortCol){ qs.set('sort', sortCol); if(!sortAsc) qs.set('desc', '1'); }
+  // The server decodes %20 but not '+'
+  const data = await api('GET', `${tab.pagedEndpoint}?${qs.toString().replace(/\+/g, '%20')}`);
+  if(seq !== pageSeq || tab !== activeTabSpec()) return false;
+  currentRows = data.rows;
+  pageTotal = data.total;
+  pageOffset = data.offset;
+  return true;
+}
+
+// Show that a slow request is running. Fast ones finish before the indicator appears.
+let loadsRunning = 0;
+let loadTimer = null;
+function beginLoading(label){
+  loadsRunning++;
+  clearTimeout(loadTimer);
+  loadTimer = setTimeout(() => {
+    document.querySelector('#load-ind span').textContent = `Loading ${label}...`;
+    document.getElementById('workspace').classList.add('loading');
+  }, 200);
+}
+function endLoading(){
+  if(--loadsRunning > 0) return;
+  clearTimeout(loadTimer);
+  document.getElementById('workspace').classList.remove('loading');
+}
+
+async function gotoPage(offset){
+  if(!creds || !activeTabSpec().pagedEndpoint) return;
+  pageOffset = Math.max(0, offset);
+  beginLoading(activeTabSpec().label);
+  try{
+    if(!await loadPage()) return;
+    // Selected rows that are no longer visible must not be edited or removed
+    selectedIds.clear();
+    document.querySelectorAll('#action-bar button.act-btn:not(.primary)').forEach(b => { b.disabled = true; });
+    renderTableBody();
+    document.getElementById('content-pane').scrollTop = 0;
+  }catch(e){ toast(e.message, true); }
+  finally{ endLoading(); }
 }
 
 function renderRightPanel(){
@@ -1787,6 +1875,7 @@ async function refreshCurrent(){
   const tab = activeTabSpec();
   renderActionBar();
   const pane = document.getElementById('content-pane');
+  beginLoading(tab.label);
   try{
     if(tab.kind === 'live_ifaces'){
       await pollOverview();
@@ -1853,6 +1942,8 @@ async function refreshCurrent(){
       renderToolCmdView(tab);
     }else if(tab.kind === 'export'){
       await renderExportView();
+    }else if(tab.pagedEndpoint){
+      if(await loadPage()) renderTableBody();
     }else{
       const rows = await api('GET', tab.endpoint);
       currentRows = Array.isArray(rows) ? rows : (rows ? [rows] : []);
@@ -1860,6 +1951,8 @@ async function refreshCurrent(){
     }
   }catch(e){
     pane.innerHTML = `<div class="empty-state"><b>Unable to load ${esc(tab.label)}</b><span>${esc(e.message)}</span></div>`;
+  }finally{
+    endLoading();
   }
 }
 
@@ -1882,7 +1975,13 @@ function renderLiveIfacesTable(){
       tx_bps: fmtBps(r.tx_bps || 0),
       rx_bps: fmtBps(r.rx_bps || 0),
       tx_pps: r.tx_pps || 0,
-      rx_pps: r.rx_pps || 0
+      rx_pps: r.rx_pps || 0,
+      // Cumulative drop/error counters from the overview payload; a
+      // server that does not send them shows '-' instead of a fake zero.
+      tx_drop: i.tx_drops ?? '-',
+      rx_drop: i.rx_drops ?? '-',
+      tx_error: i.tx_errors ?? '-',
+      rx_error: i.rx_errors ?? '-'
     };
   });
   const cols = [
@@ -1894,6 +1993,10 @@ function renderLiveIfacesTable(){
     {k:'rx_bps',l:'Rx'},
     {k:'tx_pps',l:'Tx Packet (p/s)'},
     {k:'rx_pps',l:'Rx Packet (p/s)'},
+    {k:'tx_drop',l:'Tx Drop'},
+    {k:'rx_drop',l:'Rx Drop'},
+    {k:'tx_error',l:'Tx Error'},
+    {k:'rx_error',l:'Rx Error'},
     {k:'mac',l:'MAC Address'}
   ];
   renderGenericTable(cols, true);
@@ -1908,16 +2011,18 @@ function renderTableBody(){
 
 function renderGenericTable(cols, isIface){
   const pane = document.getElementById('content-pane');
-  const f = filterText.trim().toLowerCase();
+  // Server-paged rows arrive already filtered and sorted
+  const paged = !!activeTabSpec().pagedEndpoint;
+  const f = paged ? '' : filterText.trim().toLowerCase();
   let rows = currentRows.filter(r => !f || Object.values(r).some(v => String(v??'').toLowerCase().includes(f)));
-  if(sortCol){
+  if(sortCol && !paged){
     rows = [...rows].sort((a,b)=>{
       const av = String(a[sortCol]??''), bv = String(b[sortCol]??'');
       return sortAsc ? av.localeCompare(bv, undefined, {numeric:true}) : bv.localeCompare(av, undefined, {numeric:true});
     });
   }
   const cnt = document.getElementById('items-count');
-  if(cnt) cnt.textContent = `${rows.length} items`;
+  if(cnt) cnt.textContent = `${paged ? pageTotal : rows.length} items`;
 
   let thead = `<thead><tr><th class="col-chk"><input type="checkbox" ${rows.length && rows.every(r => selectedIds.has(r['.id'] || r.name)) ? 'checked' : ''} onchange="toggleSelectAll(this.checked)"></th><th class="col-flags"></th>`;
   for(const c of cols){
@@ -1963,7 +2068,18 @@ function renderGenericTable(cols, isIface){
     tbody += '</tr>';
   }
   tbody += '</tbody>';
-  pane.innerHTML = `<table class="ros-table">${thead}${tbody}</table>`;
+  let pager = '';
+  if(paged && pageTotal > PAGE_SIZE){
+    const end = pageOffset + rows.length;
+    pager = `<div class="tbl-pager">
+      <button class="btn" ${pageOffset ? '' : 'disabled'} onclick="gotoPage(0)">First</button>
+      <button class="btn" ${pageOffset ? '' : 'disabled'} onclick="gotoPage(pageOffset-PAGE_SIZE)">Previous</button>
+      <span>${pageOffset+1}&ndash;${end} of ${pageTotal}</span>
+      <button class="btn" ${end < pageTotal ? '' : 'disabled'} onclick="gotoPage(pageOffset+PAGE_SIZE)">Next</button>
+      <button class="btn" ${end < pageTotal ? '' : 'disabled'} onclick="gotoPage(pageTotal)">Last</button>
+    </div>`;
+  }
+  pane.innerHTML = `<table class="ros-table">${thead}${tbody}</table>${pager}`;
   pane.querySelectorAll('tr.data-row').forEach(tr => {
     tr.addEventListener('click', ev => onRowClick(ev, tr.dataset.id));
   });
@@ -1977,7 +2093,8 @@ function renderGenericTable(cols, isIface){
 
 function sortBy(col){
   if(sortCol === col) sortAsc = !sortAsc; else { sortCol = col; sortAsc = true; }
-  renderTableBody();
+  if(activeTabSpec().pagedEndpoint) gotoPage(0);
+  else renderTableBody();
 }
 function toggleSelectRow(id, chk){
   if(chk) selectedIds.add(id); else selectedIds.delete(id);
@@ -2049,12 +2166,25 @@ function openIfaceModal(row){
       <label>Status</label><input value="${row.disabled==='yes'?'Disabled':(row.running==='yes'?'Running':'Link Down')}" disabled>
       <label>Enabled</label><select id="mf-dis"><option value="no" ${row.disabled!=='yes'?'selected':''}>Yes</option><option value="yes" ${row.disabled==='yes'?'selected':''}>No (Disabled)</option></select>
       <label>Comment</label><input id="mf-cmt" value="${esc(row.comment||'')}">
-    </div>`;
+    </div>
+    <div class="form-actions"><button class="btn" id="sfp-monitor-btn">SFP / Monitor</button></div>
+    <pre id="mf-sfp-out" style="margin:8px 0 0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;color:var(--text-strong)"></pre>`;
   document.getElementById('modal-ftr').innerHTML = `
     <button class="btn" onclick="closeModal()">Cancel</button>
     <button class="btn primary" id="save-iface-btn">OK</button>`;
   document.getElementById('save-iface-btn').addEventListener('click', () => saveIfaceModal(row.name));
+  document.getElementById('sfp-monitor-btn').addEventListener('click', () => runSfpMonitor(row.name));
   document.getElementById('modal-bg').classList.add('open');
+}
+
+async function runSfpMonitor(name){
+  const outEl = document.getElementById('mf-sfp-out');
+  outEl.textContent = 'Reading monitor...';
+  const quoted = String(name).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  try{
+    const r = await api('POST', '/rest/exec', { command: `/interface ethernet monitor "${quoted}"` });
+    outEl.textContent = r.text || JSON.stringify(r.rows, null, 2) || '(no output)';
+  }catch(e){ outEl.textContent = 'Error: ' + e.message; }
 }
 
 async function saveIfaceModal(name){
@@ -2345,7 +2475,7 @@ async function renderQuickSetView(){
   const ov = overviewData || {};
   const [addrs, routes, dns] = await Promise.all([
     api('GET','/rest/ip/address').catch(()=>[]),
-    api('GET','/rest/ip/route').catch(()=>[]),
+    api('GET','/rest/webfig/routes?q=0.0.0.0%2F0').then(d=>d.rows).catch(()=>[]),
     api('GET','/rest/ip/dns').catch(()=>[{}])
   ]);
   const defGw = (routes||[]).find(x=>x['dst-address']==='0.0.0.0/0')?.gateway || '';
@@ -2517,7 +2647,7 @@ async function renderBirdSessions(){
       <div class="card" style="padding:0;overflow:auto">
         <table class="ros-table">
           <thead><tr>
-            <th>Protocol</th><th>Name</th><th>State</th><th>Remote Address</th><th>Remote AS</th><th>Local AS</th><th>AFI</th><th>Routes (In/Out/Pref)</th><th>Filters (In / Out)</th><th>Since</th><th>Actions</th>
+            <th>Protocol</th><th>Name</th><th>State</th><th>Remote Address</th><th>Remote AS</th><th>Local AS</th><th>AFI</th><th>Routes (In/Out/Pref)</th><th>Filters (In / Out)</th><th>Since</th><th>Uptime</th><th>Actions</th>
           </tr></thead>
           <tbody>
             ${sess.map(s=>{
@@ -2534,13 +2664,14 @@ async function renderBirdSessions(){
                 <td><b>${s.imported_routes||0}</b> / ${s.exported_routes||0} / ${s.preferred_routes||0}</td>
                 <td style="font-size:11px"><code>${esc(s.input_filter||'-')}</code> / <code>${esc(s.output_filter||'-')}</code></td>
                 <td>${esc(s.since||'')}</td>
+                <td>${esc(s.uptime||'')}</td>
                 <td style="white-space:nowrap">
                   <button class="btn" style="padding:2px 7px;font-size:11px" data-proto="${esc(s.protocol)}" onclick="runBirdAction('reload',this.dataset.proto)">Reload</button>
                   <button class="btn" style="padding:2px 7px;font-size:11px" data-proto="${esc(s.protocol)}" onclick="runBirdAction('restart',this.dataset.proto)">Restart</button>
                   <button class="btn" style="padding:2px 7px;font-size:11px" data-proto="${esc(s.protocol)}" onclick="window._birdRouteProto=this.dataset.proto;switchSubTab('bird_routes')">Routes</button>
                 </td>
               </tr>`;
-            }).join('') || '<tr><td colspan="11" style="padding:20px;text-align:center;color:var(--text-muted)">No active BIRD 3 BGP sessions. Add a peer in the <b>Connections</b> tab.</td></tr>'}
+            }).join('') || '<tr><td colspan="12" style="padding:20px;text-align:center;color:var(--text-muted)">No active BIRD 3 BGP sessions. Add a peer in the <b>Connections</b> tab.</td></tr>'}
           </tbody>
         </table>
       </div>
@@ -2770,7 +2901,7 @@ async function runSecurityScan(){
   const pane = document.getElementById('content-pane');
   toast('Running live OSV.dev + CISA KEV scan against embedded SBOM...');
   if(currentPage === 'system/security'){
-    pane.innerHTML = `<div class="pane-pad"><div class="card"><h3>Scanning SBOM against OSV.dev &amp; CISA KEV Catalog...</h3><p style="color:var(--text-muted);font-size:12.5px">Checking Rust crates (Cargo.lock), bundled system libraries/daemons, and Linux next-20261229 (linux-next) kernel. Please wait 5–20 seconds...</p></div></div>`;
+    pane.innerHTML = `<div class="pane-pad"><div class="card"><h3>Scanning SBOM against OSV.dev &amp; CISA KEV Catalog...</h3><p style="color:var(--text-muted);font-size:12.5px">Checking Rust crates (Cargo.lock), bundled system libraries/daemons, and Linux 7.3 LTS kernel. Please wait 5–20 seconds...</p></div></div>`;
   }
   try{
     lastSecurityReport = await api('POST','/rest/system/security/cve-kev/scan',{});
@@ -2923,7 +3054,7 @@ async function renderSecurityRemediation(){
   const modes = (rep && rep.summary && rep.summary.recommended_rebuild_modes) || [];
   const cmds = modes.length
     ? modes.map(m => `sudo bash scripts/fast-security-rebuild.sh ${m} --audit`).join('\n')
-    : `# No active CVE/KEV rebuild required right now.\n# Available fast-rebuild modes:\nsudo bash scripts/fast-security-rebuild.sh --rust-only <crate> --audit\nsudo bash scripts/fast-security-rebuild.sh --libs-only <apt-pkg> --audit\nsudo bash scripts/fast-security-rebuild.sh --kernel next-20261229 --audit`;
+    : `# No active CVE/KEV rebuild required right now.\n# Available fast-rebuild modes:\nsudo bash scripts/fast-security-rebuild.sh --rust-only <crate> --audit\nsudo bash scripts/fast-security-rebuild.sh --libs-only <apt-pkg> --audit\nsudo bash scripts/fast-security-rebuild.sh --kernel 7.3.2 --audit`;
   pane.innerHTML = `
     <div class="pane-pad">
       <div class="card">
@@ -3040,7 +3171,7 @@ async function renderUsermanOverview(){
             <div><label style="font-size:11px;display:block;margin-bottom:2px">Username</label><input id="um-t-user" class="f-in" placeholder="user1"></div>
             <div><label style="font-size:11px;display:block;margin-bottom:2px">Password</label><input id="um-t-pass" class="f-in" type="password" placeholder="password"></div>
             <div><label style="font-size:11px;display:block;margin-bottom:2px">RADIUS Server IP</label><input id="um-t-addr" class="f-in" value="127.0.0.1"></div>
-            <div><label style="font-size:11px;display:block;margin-bottom:2px">Shared Secret</label><input id="um-t-sec" class="f-in" placeholder="(auto local secret)"></div>
+            <div><label style="font-size:11px;display:block;margin-bottom:2px">Shared Secret</label><input id="um-t-sec" class="f-in" value=""></div>
           </div>
           <div class="form-actions">
             <button class="btn primary" onclick="runUsermanTestAuth()">Run radtest</button>
@@ -3265,13 +3396,17 @@ async function renderCgnatLookup(){
         </h3>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;font-size:12px">
           <div><div style="color:var(--text-muted);font-size:11px">Private IPs</div><b>${p.total_private_ips}</b></div>
-          <div><div style="color:var(--text-muted);font-size:11px">Public IPs</div><b>${p.total_public_ips}</b></div>
+          <div><div style="color:var(--text-muted);font-size:11px">Public IPs (Active / Total)</div><b>${p.active_public_ips ?? p.total_public_ips} / ${p.total_public_ips}</b></div>
+          <div><div style="color:var(--text-muted);font-size:11px">Public Pool Mode</div><code>${esc(p.public_pool_mode || 'routed')}</code>${p.proxy_arp ? ' <span class="badge">proxy-arp</span>' : ''}</div>
+          <div><div style="color:var(--text-muted);font-size:11px">Port Utilization</div><b>${p.port_utilization_pct ?? 0}%</b></div>
           <div><div style="color:var(--text-muted);font-size:11px">Ports / Subscriber</div><b>${p.effective_block_size}</b> <span style="color:var(--text-muted)">(${p.configured_block_size ? 'fixed' : 'auto'})</span></div>
           <div><div style="color:var(--text-muted);font-size:11px">Subscribers / Public IP</div><b>${p.blocks_per_public_ip}</b></div>
           <div><div style="color:var(--text-muted);font-size:11px">Max Capacity</div><b>${p.max_subscribers}</b></div>
           <div><div style="color:var(--text-muted);font-size:11px">Port Window</div><code>${p.port_start}-${p.port_end}</code></div>
           <div><div style="color:var(--text-muted);font-size:11px">Out Interface</div><code>${esc(p.out_interface || 'any')}</code></div>
         </div>
+        ${(p.draining_public_ips && p.draining_public_ips.length) ? `<div style="margin-top:8px;font-size:12px;color:var(--warn,#d97706)"><b>Draining Public IPs (${p.draining_public_ips.length}):</b> <code>${esc(p.draining_public_ips.join(', '))}</code> &mdash; new allocations skipped; existing conntrack sessions drain gracefully.</div>` : ''}
+        ${p.routed_pool_warning ? `<div style="margin-top:6px;font-size:12px;color:var(--warn,#d97706)"><b>Routed Pool Hint:</b> ${esc(p.routed_pool_warning)}</div>` : ''}
       </div>`;
   }).join('') : `<div class="card"><div style="color:var(--text-muted);font-size:13px">Belum ada profil CGNAT PBA. Buka tab <b>PBA Profiles</b> &rarr; klik <b>+ New</b> untuk membuat profil berbasis <code>/ip pool</code>, CIDR, atau IP range.</div></div>`;
 
@@ -3540,6 +3675,77 @@ function toggleTerminal(){
 
 let termAbortCtrl = null;
 
+// RouterOS-style pager: long command results stop after one screen with
+// "-- [Q quit|D dump|up|down]". Space/PgDn next page, Enter/Down next line, D dump, Q/Esc stop,
+// Up/PgUp scroll back. Live commands (ping, torch) are never paged.
+const TERM_PAGER_PROMPT = '-- [Q quit|D dump|up|down]';
+let termPager = null;
+
+function termPageRows(out){
+  const lh = parseFloat(getComputedStyle(out).lineHeight) || 17;
+  return Math.max(3, Math.floor(out.clientHeight / lh) - 1); // last row holds the prompt
+}
+
+function termPagerStripPrompt(out){
+  if(out.textContent.endsWith(TERM_PAGER_PROMPT)){
+    out.textContent = out.textContent.slice(0, -TERM_PAGER_PROMPT.length);
+  }
+}
+
+function termPagerMore(n){
+  const p = termPager;
+  if(!p) return;
+  termPagerStripPrompt(p.out);
+  const next = p.lines.slice(p.shown, p.shown + n);
+  p.shown += next.length;
+  p.out.textContent += next.join('\n') + '\n';
+  if(p.shown >= p.lines.length){
+    termPager = null;   // last line is on screen: leave the pager, like RouterOS
+  }else{
+    p.out.textContent += TERM_PAGER_PROMPT;
+  }
+  p.out.scrollTop = p.out.scrollHeight;
+}
+
+function termWritePaged(out, text){
+  const lines = text.replace(/\r/g, '').replace(/\n$/, '').split('\n');
+  const rows = termPageRows(out);
+  if(lines.length <= rows){
+    out.textContent += text;
+    return;
+  }
+  termPager = {out, lines, shown: 0};
+  termPagerMore(rows);
+}
+
+// Handle a key press while the pager is waiting; returns true when it consumed the key.
+function termPagerKey(ev){
+  const p = termPager;
+  if(!p) return false;
+  const out = p.out;
+  if(!out.textContent.endsWith(TERM_PAGER_PROMPT)){ termPager = null; return false; } // output cleared
+  const k = ev.key;
+  const lh = parseFloat(getComputedStyle(out).lineHeight) || 17;
+  if(ev.ctrlKey && (k === 'c' || k === 'C') || k === 'q' || k === 'Q' || k === 'Escape'){
+    termPagerStripPrompt(out);
+    termPager = null;
+  }else if(k === ' ' || k === 'PageDown'){
+    termPagerMore(termPageRows(out));
+  }else if(k === 'Enter' || k === 'ArrowDown'){
+    termPagerMore(1);
+  }else if(k === 'd' || k === 'D'){
+    termPagerMore(p.lines.length - p.shown);
+  }else if(k === 'ArrowUp'){
+    out.scrollTop -= lh;
+  }else if(k === 'PageUp' || k === 'b' || k === 'B'){
+    out.scrollTop -= Math.max(lh, out.clientHeight - lh);
+  }else if(k === 'Tab' || k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta'){
+    return false;
+  }
+  ev.preventDefault();
+  return true;
+}
+
 function stopTermStream(){
   if(termAbortCtrl){
     termAbortCtrl.abort();
@@ -3554,6 +3760,7 @@ function stopTermStream(){
 
 async function termKey(ev){
   const inp = ev.target;
+  if(termPagerKey(ev)) return;
   if(ev.ctrlKey && (ev.key === 'c' || ev.key === 'C')){
     if(termAbortCtrl){
       ev.preventDefault();
@@ -3579,14 +3786,17 @@ async function termKey(ev){
   }
   if(ev.key !== 'Enter') return;
   if(termAbortCtrl){ stopTermStream(); }
-  const cmd = inp.value.trim();
-  if(!cmd) return;
+  const typed = inp.value.trim();
+  if(!typed) return;
   inp.value = '';
-  termHistory.push(cmd);
+  termHistory.push(typed);
   termHistIdx = -1;
+  // RouterOS flag: "print without-paging" prints everything at once.
+  const paging = !/(^|\s)without-paging(\s|$)/.test(typed);
+  const cmd = paging ? typed : typed.replace(/(^|\s)without-paging(?=\s|$)/g, '').trim();
   const out = document.getElementById('term-out');
   const stopBtn = document.getElementById('term-stop-btn');
-  out.textContent += `\n${document.getElementById('term-prompt').textContent} ${cmd}\n`;
+  out.textContent += `\n${document.getElementById('term-prompt').textContent} ${typed}\n`;
   out.scrollTop = out.scrollHeight;
   termAbortCtrl = new AbortController();
   if(stopBtn) stopBtn.style.display = '';
@@ -3605,6 +3815,9 @@ async function termKey(ev){
     if(!res.ok){
       const errTxt = await res.text();
       out.textContent += `error: ${errTxt || res.statusText}\n`;
+    }else if(paging && res.headers.get('X-OpenROS-Live') !== '1'){
+      // A finished result: show it one screen at a time when it is longer than the terminal.
+      termWritePaged(out, await res.text());
     }else if(res.body && res.body.getReader){
       const reader = res.body.getReader();
       const dec = new TextDecoder();

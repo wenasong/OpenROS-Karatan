@@ -8,7 +8,7 @@
 //! - Ensures **Default DHCP Client ON** on `ether1` on first boot when no static IP or
 //!   DHCP client is configured yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -17,12 +17,31 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 
 use crate::Engine;
-use openros_sys::SystemBackend;
+use openros_sys::{StateSnapshot, SystemBackend};
 
 const CLOUD_INIT_HASH_PATH: &str = "/rw/etc/openros/.cloud-init.sha256";
 const CLOUD_INIT_LOG_PATH: &str = "/run/openros-cloud-init.log";
 const CLOUD_INIT_SCHEMA: &str = "v5";
 const CLOUD_INIT_MOUNT: &str = "/mnt/cidata";
+/// `fixed` once cloud-init key rows name their own accounts, `warned` while that still waits
+/// for the drive.
+const CLOUD_KEYS_STATE_PATH: &str = "/rw/etc/openros/.cloud-init-keys";
+const CLOUD_KEYS_NOTICE_PATH: &str = "/rw/etc/openros/.cloud-init-keys.notice";
+
+/// A message left by boot-init for the daemon's `/log`, returned once.
+pub fn take_cloud_key_notice() -> Option<String> {
+    let text = fs::read_to_string(CLOUD_KEYS_NOTICE_PATH).ok()?;
+    let _ = fs::remove_file(CLOUD_KEYS_NOTICE_PATH);
+    Some(text.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn save_cloud_key_state(state: &str, notice: Option<&str>) {
+    let _ = fs::create_dir_all("/rw/etc/openros");
+    if let Some(text) = notice {
+        let _ = fs::write(CLOUD_KEYS_NOTICE_PATH, text);
+    }
+    let _ = fs::write(CLOUD_KEYS_STATE_PATH, state);
+}
 
 fn ci_log(msg: &str) {
     use std::io::Write;
@@ -50,6 +69,31 @@ pub struct CloudInitUser {
     pub name: String,
     pub password: Option<String>,
     pub ssh_authorized_keys: Vec<String>,
+    /// `sudo:` as written: `None` when absent, `Some(false)` when refused.
+    pub sudo: Option<bool>,
+    /// `groups:` names an administrator group.
+    pub admin_group: bool,
+}
+
+impl CloudInitUser {
+    /// Read one `sudo:` or `groups:` value or list item.
+    fn read_grant(&mut self, key: &str, value: &str) {
+        let words = value
+            .split([',', '[', ']', ' '])
+            .map(unquote)
+            .filter(|w| !w.is_empty());
+        if key == "groups" {
+            self.admin_group |= words
+                .into_iter()
+                .any(|w| matches!(w.as_str(), "sudo" | "wheel" | "admin" | "root" | "full"));
+        } else if !value.is_empty() {
+            let refused = matches!(
+                value.to_ascii_lowercase().as_str(),
+                "false" | "no" | "null" | "~" | "[]"
+            );
+            self.sudo = Some(!refused);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -302,6 +346,8 @@ pub fn parse_user_data(text: &str, out: &mut CloudInitConfig) {
     let mut users_indent = 0usize;
     let mut cur_user: Option<CloudInitUser> = None;
     let mut cur_user_sub = "";
+    // Indent of the `sudo:` / `groups:` key whose list is being read.
+    let mut grant_indent = 0usize;
 
     let flush_user = |cur: &mut Option<CloudInitUser>, out: &mut CloudInitConfig| {
         if let Some(u) = cur.take() {
@@ -337,10 +383,13 @@ pub fn parse_user_data(text: &str, out: &mut CloudInitConfig) {
                             out.users.push(CloudInitUser {
                                 name: user.to_string(),
                                 password: Some(pass.to_string()),
-                                ssh_authorized_keys: Vec::new(),
+                                ..Default::default()
                             });
                         }
-                        prefer_password(&mut out.password, pass.to_string());
+                        // Another account's password is not the default one.
+                        if matches!(user, "admin" | "root") {
+                            prefer_password(&mut out.password, pass.to_string());
+                        }
                     }
                 }
                 continue;
@@ -361,6 +410,12 @@ pub fn parse_user_data(text: &str, out: &mut CloudInitConfig) {
                 continue;
             }
             if let Some(rest) = trimmed.strip_prefix("- ") {
+                if matches!(cur_user_sub, "sudo" | "groups") && ind >= grant_indent {
+                    if let Some(u) = cur_user.as_mut() {
+                        u.read_grant(cur_user_sub, &unquote(rest));
+                    }
+                    continue;
+                }
                 if cur_user_sub == "ssh_authorized_keys"
                     && (is_ssh_key_str(rest) || !rest.contains(':'))
                 {
@@ -406,6 +461,11 @@ pub fn parse_user_data(text: &str, out: &mut CloudInitConfig) {
                     "passwd" | "password" | "plain_text_passwd" if !val.is_empty() => {
                         prefer_password(&mut u.password, val);
                         cur_user_sub = "";
+                    }
+                    "sudo" | "groups" => {
+                        cur_user_sub = if key == "sudo" { "sudo" } else { "groups" };
+                        grant_indent = ind;
+                        u.read_grant(cur_user_sub, &val);
                     }
                     "ssh_authorized_keys" | "ssh-authorized-keys" => {
                         cur_user_sub = "ssh_authorized_keys";
@@ -980,6 +1040,10 @@ pub fn map_cloud_iface(
 }
 
 fn find_cloud_init_devices() -> Vec<String> {
+    // OR-62: Allow explicit opt-out and only consider devices explicitly labeled `CIDATA` or `CONFIG-2`.
+    if Path::new("/rw/etc/openros/.no-cloud-init").exists() {
+        return Vec::new();
+    }
     let mut devs = Vec::new();
     if let Ok(out) = Command::new("blkid").output()
         && out.status.success()
@@ -995,19 +1059,6 @@ fn find_cloud_init_devices() -> Vec<String> {
                     devs.push(d);
                 }
             }
-        }
-    }
-    for cand in [
-        "/dev/sr0",
-        "/dev/sr1",
-        "/dev/vdb",
-        "/dev/vdc",
-        "/dev/sdb",
-        "/dev/sdc",
-        "/dev/nvme1n1",
-    ] {
-        if Path::new(cand).exists() && !devs.iter().any(|d| d == cand) {
-            devs.push(cand.to_string());
         }
     }
     devs
@@ -1085,16 +1136,12 @@ fn install_ssh_authorized_keys(keys: &[String]) {
         return;
     }
     let content = format!("{}\n", keys.join("\n"));
-    for dir in [
-        "/rw/etc/openros",
-        "/root/.ssh",
-        "/run/openros-ssh/admin/.ssh",
-    ] {
+    // The per-account files under /run/openros-ssh are written by the daemon's SSH sync.
+    for dir in ["/rw/etc/openros", "/root/.ssh"] {
         let _ = fs::create_dir_all(dir);
     }
     let _ = fs::write("/rw/etc/openros/authorized_keys", &content);
     let _ = fs::write("/root/.ssh/authorized_keys", &content);
-    let _ = fs::write("/run/openros-ssh/admin/.ssh/authorized_keys", &content);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1103,32 +1150,240 @@ fn install_ssh_authorized_keys(keys: &[String]) {
             "/root/.ssh/authorized_keys",
             fs::Permissions::from_mode(0o600),
         );
-        let _ = fs::set_permissions("/run/openros-ssh", fs::Permissions::from_mode(0o755));
-        let _ = fs::set_permissions("/run/openros-ssh/admin", fs::Permissions::from_mode(0o755));
-        let _ = fs::set_permissions(
-            "/run/openros-ssh/admin/.ssh",
-            fs::Permissions::from_mode(0o700),
-        );
-        let _ = fs::set_permissions(
-            "/run/openros-ssh/admin/.ssh/authorized_keys",
-            fs::Permissions::from_mode(0o600),
-        );
-        let _ = Command::new("chown")
-            .args(["-R", "1000:1000", "/run/openros-ssh/admin"])
-            .status();
     }
+}
+
+/// OpenROS has no `root` login: an unnamed or `root` account is `admin`.
+fn account_name(raw: &str) -> &str {
+    match raw.trim() {
+        "" | "root" => "admin",
+        name => name,
+    }
+}
+
+/// Keys listed outside any `users:` entry (top level and meta-data).
+fn unowned_keys(cfg: &CloudInitConfig) -> impl Iterator<Item = &String> {
+    cfg.ssh_authorized_keys
+        .iter()
+        .filter(|k| !cfg.users.iter().any(|u| u.ssh_authorized_keys.contains(k)))
+}
+
+/// Accounts that get the `full` group: `admin`, the primary `user:`, and entries asking
+/// through `sudo:` or `groups:`. A single account with no other way in also gets it, so
+/// such a machine stays manageable.
+fn full_accounts(cfg: &CloudInitConfig) -> BTreeSet<String> {
+    let mut full = BTreeSet::from(["admin".to_string()]);
+    if let Some(user) = cfg.username.as_deref() {
+        full.insert(account_name(user).to_string());
+    }
+    for u in cfg
+        .users
+        .iter()
+        .filter(|u| u.sudo == Some(true) || u.admin_group)
+    {
+        full.insert(account_name(&u.name).to_string());
+    }
+    let names: BTreeSet<&str> = cfg.users.iter().map(|u| account_name(&u.name)).collect();
+    if cfg.username.is_none()
+        && cfg.password.is_none()
+        && unowned_keys(cfg).next().is_none()
+        && names.len() == 1
+        && cfg.users.iter().all(|u| u.sudo != Some(false))
+    {
+        full.extend(names.iter().map(|n| n.to_string()));
+    }
+    full
+}
+
+/// Every key of `cfg` with the account it belongs to.
+fn owned_keys(cfg: &CloudInitConfig) -> Vec<(&str, &String)> {
+    let mut keys: Vec<(&str, &String)> = Vec::new();
+    for u in &cfg.users {
+        for k in &u.ssh_authorized_keys {
+            keys.push((account_name(&u.name), k));
+        }
+    }
+    let primary = account_name(cfg.username.as_deref().unwrap_or("admin"));
+    keys.extend(unowned_keys(cfg).map(|k| (primary, k)));
+    keys
+}
+
+/// Move the key rows an earlier release recorded under one account to the accounts the drive
+/// names. Only rows that still exist are moved, so removed keys stay removed; accounts,
+/// passwords and groups are not touched. The primary account never loses its last way in.
+fn reassign_cloud_keys(
+    engine: &mut Engine<Box<dyn SystemBackend>>,
+    cfg: &CloudInitConfig,
+) -> Option<String> {
+    // Where earlier releases recorded every key.
+    let old_owner = account_name(
+        cfg.username
+            .as_deref()
+            .or_else(|| cfg.users.first().map(|u| u.name.as_str()))
+            .unwrap_or("admin"),
+    );
+    let primary = account_name(cfg.username.as_deref().unwrap_or("admin"));
+    let wanted = owned_keys(cfg);
+    let rows = engine.backend().list_generic("user/ssh-keys");
+    let has = |user: &str, key: &str| {
+        rows.iter().any(|r| {
+            r.get("user").map(String::as_str) == Some(user)
+                && r.get("key").map(String::as_str) == Some(key)
+        })
+    };
+    let mut moves = Vec::new();
+    for row in &rows {
+        if row.get("comment").map(String::as_str) != Some("cloud-init")
+            || row.get("user").map(String::as_str) != Some(old_owner)
+        {
+            continue;
+        }
+        let Some(key) = row.get("key") else {
+            continue;
+        };
+        let owners: Vec<&str> = wanted
+            .iter()
+            .filter(|(_, k)| *k == key)
+            .map(|(owner, _)| *owner)
+            .collect();
+        if !owners.is_empty() && owners != [old_owner] {
+            moves.push((row, key, owners));
+        }
+    }
+    if moves.is_empty() {
+        return None;
+    }
+
+    let primary_has_password = engine.backend().list_generic("user").iter().any(|r| {
+        r.get("name").map(String::as_str) == Some(primary)
+            && r.get("password")
+                .is_some_and(|p| !p.is_empty() && !openros_auth::is_locked_password(p))
+    });
+    let primary_keeps_a_key = rows.iter().any(|r| {
+        r.get("user").map(String::as_str) == Some(primary)
+            && !moves.iter().any(|(moved, _, owners)| {
+                moved.get(".id") == r.get(".id") && !owners.contains(&primary)
+            })
+    }) || moves.iter().any(|(_, _, owners)| owners.contains(&primary));
+    let keep_primary = old_owner == primary && !primary_has_password && !primary_keeps_a_key;
+
+    for (row, key, owners) in &moves {
+        for owner in owners {
+            if !has(owner, key) {
+                let mut copy = (*row).clone();
+                copy.remove(".id");
+                copy.insert("user".to_string(), owner.to_string());
+                if engine.add_generic_entry("user/ssh-keys", copy).is_err() {
+                    return Some(
+                        "cloud-init: could not reassign SSH keys; check /user ssh-keys print"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        if !owners.contains(&old_owner)
+            && !keep_primary
+            && let Some(id) = row.get(".id")
+        {
+            let _ = engine.remove_generic_entry("user/ssh-keys", id);
+        }
+    }
+    Some(if keep_primary {
+        format!(
+            "cloud-init: '{primary}' has no key or password of its own, so it keeps the keys \
+             recorded earlier; set a password, then check /user ssh-keys print"
+        )
+    } else {
+        "cloud-init: SSH keys moved to their own accounts; accounts made by an earlier release \
+         keep their group, check /user print"
+            .to_string()
+    })
+}
+
+/// Without the drive the owners are unknown, so nothing changes.
+fn cloud_keys_warning(engine: &Engine<Box<dyn SystemBackend>>) -> Option<&'static str> {
+    engine
+        .backend()
+        .list_generic("user/ssh-keys")
+        .iter()
+        .any(|r| r.get("comment").map(String::as_str) == Some("cloud-init"))
+        .then_some(
+            "cloud-init: drive not found, SSH keys recorded by an earlier release may name the \
+             wrong account; check /user ssh-keys print and /user print",
+        )
+}
+
+/// Create the accounts of `cfg` and record each SSH key for its own account only.
+fn provision_accounts(
+    engine: &mut Engine<Box<dyn SystemBackend>>,
+    cfg: &CloudInitConfig,
+) -> Vec<String> {
+    let mut actions = Vec::new();
+    let primary = account_name(cfg.username.as_deref().unwrap_or("admin"));
+    let keys = owned_keys(cfg);
+    if !keys.is_empty() {
+        // Purge previous cloud-init SSH key rows so reassembled/updated keys replace stale ones
+        let old_ci_ids: Vec<String> = engine
+            .backend()
+            .list_generic("user/ssh-keys")
+            .into_iter()
+            .filter(|r| r.get("comment").map(String::as_str) == Some("cloud-init"))
+            .filter_map(|r| r.get(".id").cloned())
+            .collect();
+        for id in old_ci_ids {
+            let _ = engine.remove_generic_entry("user/ssh-keys", &id);
+        }
+        let mut installed = 0;
+        for (owner, key) in keys {
+            let already = engine
+                .backend()
+                .list_generic("user/ssh-keys")
+                .iter()
+                .any(|r| {
+                    r.get("key") == Some(key) && r.get("user").map(String::as_str) == Some(owner)
+                });
+            if !already {
+                let row = BTreeMap::from([
+                    ("user".to_string(), owner.to_string()),
+                    ("key".to_string(), key.clone()),
+                    ("comment".to_string(), "cloud-init".to_string()),
+                ]);
+                installed += usize::from(engine.add_generic_entry("user/ssh-keys", row).is_ok());
+            }
+        }
+        actions.push(format!("cloud-init: installed {installed} SSH key(s)"));
+    }
+
+    let full = full_accounts(cfg);
+    // Apply primary Proxmox/IDVE `user:` + `password:` (supports plaintext AND `$6$` crypt hashes!)
+    if cfg.username.is_some() || cfg.password.is_some() {
+        actions.extend(upsert_cloud_user(
+            engine,
+            primary,
+            cfg.password.as_deref(),
+            true,
+        ));
+    }
+    // Apply additional `users:` / `chpasswd:` entries. Only administrators share the
+    // top-level password.
+    for u in &cfg.users {
+        let is_full = full.contains(account_name(&u.name));
+        let pw = u
+            .password
+            .as_deref()
+            .or(cfg.password.as_deref().filter(|_| is_full));
+        actions.extend(upsert_cloud_user(engine, &u.name, pw, is_full));
+    }
+    actions
 }
 
 fn upsert_cloud_user(
     engine: &mut Engine<Box<dyn SystemBackend>>,
     raw_name: &str,
     password: Option<&str>,
+    full: bool,
 ) -> Option<String> {
-    let name = if raw_name.trim().is_empty() || raw_name.trim() == "root" {
-        "admin"
-    } else {
-        raw_name.trim()
-    };
+    let name = account_name(raw_name);
     if openros_auth::validate_username(name).is_err() {
         return None;
     }
@@ -1153,8 +1408,18 @@ fn upsert_cloud_user(
                 || admin_row.get("comment").map(String::as_str) == Some("cloud-init synced");
             // [I-09] Rotate `admin` password along with custom cloud-init user when `admin`
             // inherited its password from cloud-init.
-            if admin_from_cloud_init
-                && let Some(pw) = password.filter(|s| !s.is_empty())
+            // A restricted account's password must never open `admin`; an `admin` that
+            // would stay passwordless is locked instead.
+            let admin_pw = password.filter(|s| !s.is_empty()).and_then(|pw| {
+                if full {
+                    admin_from_cloud_init.then_some(pw)
+                } else {
+                    cur_admin_pw
+                        .is_empty()
+                        .then_some(openros_auth::LOCKED_PASSWORD_HASH)
+                }
+            });
+            if let Some(pw) = admin_pw
                 && let Some(aid) = admin_row.get(".id")
             {
                 let mut patch = BTreeMap::new();
@@ -1166,7 +1431,13 @@ fn upsert_cloud_user(
             let mut admin_row = BTreeMap::new();
             admin_row.insert("name".into(), "admin".into());
             admin_row.insert("group".into(), "full".into());
-            admin_row.insert("password".into(), password.unwrap_or("").to_string());
+            admin_row.insert(
+                "password".into(),
+                password
+                    .filter(|s| full && !s.is_empty())
+                    .unwrap_or(openros_auth::LOCKED_PASSWORD_HASH)
+                    .to_string(),
+            );
             admin_row.insert("disabled".into(), "no".into());
             admin_row.insert("comment".into(), "cloud-init synced".into());
             let _ = engine.add_generic_entry("user", admin_row);
@@ -1183,7 +1454,12 @@ fn upsert_cloud_user(
         && let Some(id) = row.get(".id").cloned()
     {
         let mut patch = BTreeMap::new();
-        patch.insert("group".into(), "full".into());
+        // A group the administrator gave to their own account is left alone.
+        if full {
+            patch.insert("group".into(), "full".into());
+        } else if row.get("comment").map(String::as_str) == Some("cloud-init") {
+            patch.insert("group".into(), "read".into());
+        }
         patch.insert("disabled".into(), "no".into());
         if let Some(pw) = password.filter(|s| !s.is_empty()) {
             // Preserve an existing PBKDF2 hash / winbox-verifier if Cloud-Init re-runs with
@@ -1202,14 +1478,20 @@ fn upsert_cloud_user(
             return Some(format!("cloud-init: updated user '{name}'"));
         }
     } else {
+        // OR-15: Cloud-init users without a password (e.g. SSH-key-only) must have a locked
+        // password (`!`) so they cannot log in with an empty password over REST/WinBox/API.
+        let pw_val = password
+            .filter(|s| !s.is_empty())
+            .unwrap_or(openros_auth::LOCKED_PASSWORD_HASH);
         let mut row = BTreeMap::new();
         row.insert("name".into(), name.to_string());
-        row.insert("group".into(), "full".into());
-        row.insert("password".into(), password.unwrap_or("").to_string());
+        let group = if full { "full" } else { "read" };
+        row.insert("group".into(), group.into());
+        row.insert("password".into(), pw_val.to_string());
         row.insert("disabled".into(), "no".into());
         row.insert("comment".into(), "cloud-init".into());
         if engine.add_generic_entry("user", row).is_ok() {
-            return Some(format!("cloud-init: created user '{name}' (group=full)"));
+            return Some(format!("cloud-init: created user '{name}' (group={group})"));
         }
     }
     None
@@ -1246,7 +1528,16 @@ pub fn apply_cloud_init_and_default_dhcp(
     }
 
     // 1. Apply Cloud-Init if a cidata drive is present and its content hash changed
-    if let Some((hash, cfg)) = read_cloud_init_from_drive() {
+    let keys_state = fs::read_to_string(CLOUD_KEYS_STATE_PATH).unwrap_or_default();
+    let drive = read_cloud_init_from_drive();
+    if drive.is_none()
+        && keys_state.is_empty()
+        && let Some(text) = cloud_keys_warning(engine)
+    {
+        actions.push(text.to_string());
+        save_cloud_key_state("warned", Some(text));
+    }
+    if let Some((hash, cfg)) = drive {
         let prev_hash = fs::read_to_string(CLOUD_INIT_HASH_PATH)
             .unwrap_or_default()
             .trim()
@@ -1268,61 +1559,11 @@ pub fn apply_cloud_init_and_default_dhcp(
             }
             if !all_keys.is_empty() {
                 install_ssh_authorized_keys(&all_keys);
-                // Purge previous cloud-init SSH key rows so reassembled/updated keys replace stale ones
-                let old_ci_ids: Vec<String> = engine
-                    .backend()
-                    .list_generic("user/ssh-keys")
-                    .into_iter()
-                    .filter(|r| r.get("comment").map(String::as_str) == Some("cloud-init"))
-                    .filter_map(|r| r.get(".id").cloned())
-                    .collect();
-                for id in old_ci_ids {
-                    let _ = engine.remove_generic_entry("user/ssh-keys", &id);
-                }
-                let existing_keys = engine.backend().list_generic("user/ssh-keys");
-                let owner = cfg
-                    .username
-                    .as_deref()
-                    .or_else(|| cfg.users.first().map(|u| u.name.as_str()))
-                    .filter(|s| !s.trim().is_empty() && s.trim() != "root")
-                    .unwrap_or("admin");
-                for k in &all_keys {
-                    let already = existing_keys
-                        .iter()
-                        .any(|r| r.get("key").map(String::as_str) == Some(k.as_str()));
-                    if !already {
-                        let mut row = BTreeMap::new();
-                        row.insert("user".into(), owner.to_string());
-                        row.insert("key".into(), k.clone());
-                        row.insert("comment".into(), "cloud-init".into());
-                        let _ = engine.add_generic_entry("user/ssh-keys", row);
-                    }
-                }
-                actions.push(format!(
-                    "cloud-init: installed {} SSH key(s)",
-                    all_keys.len()
-                ));
             }
-
-            // Apply primary Proxmox/IDVE `user:` + `password:` (supports plaintext AND `$6$` crypt hashes!)
-            if cfg.username.is_some() || cfg.password.is_some() {
-                let primary_user = cfg.username.as_deref().unwrap_or("admin");
-                if let Some(msg) = upsert_cloud_user(engine, primary_user, cfg.password.as_deref())
-                {
-                    actions.push(msg);
-                }
-                if cfg.password.as_deref().is_some_and(|p| !p.is_empty()) {
-                    let _ = fs::create_dir_all("/rw/etc/openros");
-                    let _ = fs::write("/rw/etc/openros/.admin-password-set", "1\n");
-                }
-            }
-
-            // Apply additional `users:` / `chpasswd:` entries
-            for u in &cfg.users {
-                let pw = u.password.as_deref().or(cfg.password.as_deref());
-                if let Some(msg) = upsert_cloud_user(engine, &u.name, pw) {
-                    actions.push(msg);
-                }
+            actions.extend(provision_accounts(engine, &cfg));
+            if cfg.password.as_deref().is_some_and(|p| !p.is_empty()) {
+                let _ = fs::create_dir_all("/rw/etc/openros");
+                let _ = fs::write("/rw/etc/openros/.admin-password-set", "1\n");
             }
 
             let mut used_ifaces = std::collections::BTreeSet::new();
@@ -1437,37 +1678,163 @@ pub fn apply_cloud_init_and_default_dhcp(
                 let _ = fs::create_dir_all(parent);
             }
             let _ = fs::write(CLOUD_INIT_HASH_PATH, format!("{hash}\n"));
+            save_cloud_key_state("fixed", None);
+        } else if keys_state != "fixed" {
+            // Same drive, first boot after an upgrade.
+            let notice = reassign_cloud_keys(engine, &cfg);
+            actions.extend(notice.clone());
+            save_cloud_key_state("fixed", notice.as_deref());
         }
     }
 
     // 2. Default IP DHCP Client ON on first boot (when no static IPv4 address & no DHCP client exist)
+    let wan_iface = live_ifaces
+        .iter()
+        .find(|(n, _)| n == "ether1")
+        .or_else(|| live_ifaces.iter().find(|(n, _)| n.starts_with("ether")))
+        .or_else(|| live_ifaces.iter().find(|(n, _)| n != "lo"))
+        .map(|(n, _)| n.clone());
+
     let has_non_lo_addr = engine
         .backend()
         .list_addresses()
         .into_iter()
         .any(|a| a.interface != "lo" && !a.disabled);
     let has_dhcp_client = !engine.backend().list_dhcp_clients().is_empty();
-    if !has_non_lo_addr && !has_dhcp_client {
-        let default_iface = live_ifaces
-            .iter()
-            .find(|(n, _)| n == "ether1")
-            .or_else(|| live_ifaces.iter().find(|(n, _)| n.starts_with("ether")))
-            .or_else(|| live_ifaces.iter().find(|(n, _)| n != "lo"))
-            .map(|(n, _)| n.clone());
-        if let Some(iface) = default_iface {
-            let cmd = format!(
-                "/ip dhcp-client add interface={iface} add-default-route=yes use-peer-dns=yes comment=default-dhcp"
-            );
-            if engine.execute(&cmd, "boot-init").is_ok() {
-                actions.push(format!("boot-init: default DHCP client enabled on {iface}"));
-            }
+    if !has_non_lo_addr
+        && !has_dhcp_client
+        && let Some(iface) = wan_iface.as_ref()
+    {
+        let cmd = format!(
+            "/ip dhcp-client add interface={iface} add-default-route=yes use-peer-dns=yes comment=default-dhcp"
+        );
+        if engine.execute(&cmd, "boot").is_ok() {
+            actions.push(format!("boot-init: default DHCP client enabled on {iface}"));
         }
     }
+
+    install_default_firewall(engine, &live_ifaces, wan_iface.as_ref(), &mut actions)?;
 
     for a in &actions {
         ci_log(a);
     }
     Ok(actions)
+}
+
+/// Install the default input firewall on a new or reset router that is still waiting for it.
+fn install_default_firewall<B: SystemBackend>(
+    engine: &mut Engine<B>,
+    live_ifaces: &[(String, String)],
+    wan_iface: Option<&String>,
+    actions: &mut Vec<String>,
+) -> Result<(), String> {
+    // 3. OR-01: Default WAN-blocking input firewall on fresh installations (when no filter rules exist yet)
+    // Only a new or reset router gets it, so an upgrade keeps the saved ruleset as it is and rules
+    // removed by the administrator stay removed.
+    if engine.default_firewall_pending() {
+        let existing = engine.backend().list_firewall_rules("filter");
+        // Only default rules present means an earlier boot did not finish: start over.
+        let install = existing.iter().all(|r| r.comment.starts_with("defconf:"));
+        if install {
+            for _ in &existing {
+                engine.execute("/ip firewall filter remove 0", "boot")?;
+            }
+        }
+        let mut installed = 0usize;
+        let mut failure = None;
+        let base_rules = [
+            "/ip firewall filter add chain=input connection-state=established,related,untracked action=accept comment=\"defconf: accept established,related,untracked\"",
+            "/ip firewall filter add chain=input connection-state=invalid action=drop comment=\"defconf: drop invalid\"",
+            "/ip firewall filter add chain=input protocol=icmp action=accept comment=\"defconf: accept ICMP\"",
+            "/ip firewall filter add chain=input in-interface=lo action=accept comment=\"defconf: accept loopback\"",
+        ];
+        for rule in base_rules.into_iter().filter(|_| install) {
+            match engine.execute(rule, "boot") {
+                Ok(_) => installed += 1,
+                Err(e) => failure = Some(e),
+            }
+        }
+        // With a single wired port that port is also the management path: never close it.
+        let wired_ports = live_ifaces
+            .iter()
+            .filter(|(n, _)| (n.starts_with("eth") || n.starts_with("en")) && !n.contains('.'))
+            .count();
+        if let Some(iface) = wan_iface.as_ref().filter(|_| install && wired_ports > 1) {
+            let drop_wan = format!(
+                "/ip firewall filter add chain=input in-interface={iface} action=drop comment=\"defconf: drop all not coming from LAN\""
+            );
+            match engine.execute(&drop_wan, "boot") {
+                Ok(_) => installed += 1,
+                Err(e) => failure = Some(e),
+            }
+        }
+        // The same protection for IPv6, whose link-local addresses answer on the WAN with no
+        // configuration at all. ICMPv6 carries neighbor discovery, router advertisements and
+        // path MTU discovery. LAN devices with a routed IPv6 prefix have no NAT in front of them,
+        // so the forward chain refuses new connections from the WAN as well.
+        if let Some(iface) = wan_iface.as_ref().filter(|_| wired_ports > 1) {
+            let existing = engine.backend().list_generic("ipv6/firewall/filter");
+            if existing
+                .iter()
+                .all(|r| r.get("comment").is_some_and(|c| c.starts_with("defconf:")))
+            {
+                for _ in &existing {
+                    engine.execute("/ipv6 firewall filter remove 0", "boot")?;
+                }
+                let drop_wan = format!(
+                    "in-interface={iface} action=drop comment=\"defconf: drop all not coming from LAN\""
+                );
+                for rule in [
+                    "chain=input connection-state=established,related,untracked action=accept comment=\"defconf: accept established,related,untracked\"",
+                    "chain=input connection-state=invalid action=drop comment=\"defconf: drop invalid\"",
+                    "chain=input protocol=icmpv6 action=accept comment=\"defconf: accept ICMPv6\"",
+                    "chain=input in-interface=lo action=accept comment=\"defconf: accept loopback\"",
+                    "chain=input protocol=udp dst-port=546 src-address=fe80::/10 action=accept comment=\"defconf: accept DHCPv6 client\"",
+                    &format!("chain=input {drop_wan}"),
+                    "chain=forward connection-state=established,related,untracked action=accept comment=\"defconf: accept established,related,untracked\"",
+                    "chain=forward connection-state=invalid action=drop comment=\"defconf: drop invalid\"",
+                    "chain=forward protocol=icmpv6 action=accept comment=\"defconf: accept ICMPv6\"",
+                    &format!("chain=forward {drop_wan}"),
+                ] {
+                    match engine.execute(&format!("/ipv6 firewall filter add {rule}"), "boot") {
+                        Ok(_) => installed += 1,
+                        Err(e) => failure = Some(e),
+                    }
+                }
+            }
+        }
+        if installed > 0 {
+            actions.push(format!(
+                "default-firewall: installed {installed} defconf protection rule(s)"
+            ));
+        }
+        // Keep the marker until every rule is in place, so the next boot tries again.
+        match failure {
+            Some(e) => actions.push(format!(
+                "default-firewall: a rule could not be installed, retrying on the next boot: {e}"
+            )),
+            None => engine.finish_default_firewall()?,
+        }
+    }
+    Ok(())
+}
+
+/// The factory configuration of a reset router with its default firewall already in it, so that
+/// one restore loads both and the router is never without filtering. Without an `ether1` the
+/// port names are not the factory ones yet: the next boot installs the rules instead.
+pub(crate) fn with_default_firewall(fresh: StateSnapshot) -> Result<StateSnapshot, String> {
+    let ifaces: Vec<(String, String)> = fresh
+        .interfaces
+        .iter()
+        .map(|i| (i.name.clone(), i.mac.clone()))
+        .collect();
+    let Some((wan, _)) = ifaces.iter().find(|(n, _)| n == "ether1") else {
+        return Ok(fresh);
+    };
+    let mut staged = Engine::new(openros_sys::MockBackend::new());
+    staged.backend_mut().restore(fresh)?;
+    install_default_firewall(&mut staged, &ifaces, Some(wan), &mut Vec::new())?;
+    Ok(staged.backend().snapshot())
 }
 
 #[cfg(test)]
@@ -1613,5 +1980,418 @@ users:
         let expected_key = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDVHHRPtGskZ4Ipid4qH3JaXIko6CCSE7l3ntx7ddXT1ujNEKrGSNaLhRS9qlMRc9JVVB8PkW398Vu5xNv2nJFB1q9/fmZFADR3g2vd0774oDhfwZ6Y6/QrfvTP1WTB4xaoL+U13TpItcRqPr8b+OKtmkgkEVA6PY3OpFnk04JhpYSrbaIh3wvIe5TxPghB2C0VClMaNbGFglowP5tnl1R38d68ZcS6UKsp0oH8s7ghmRUoq7eIzFGr6eL4wpUueopoFLkj1I74jv+PxPJVVty1men4Q0SMStMosFSmZVu1TaAa9rmFVdLiDo+PlO0vBsr5odZiQh8BJZJtMG5aeUZl dionipe@dionipe-me";
         assert_eq!(cfg.users[0].ssh_authorized_keys, vec![expected_key]);
         assert_eq!(cfg.ssh_authorized_keys, vec![expected_key]);
+    }
+
+    #[test]
+    fn or15_cloud_init_ssh_key_only_user_has_locked_password() {
+        let mut engine: Engine<Box<dyn SystemBackend>> =
+            Engine::new(Box::new(openros_sys::MockBackend::new()));
+        let msg = upsert_cloud_user(&mut engine, "ops", None, true);
+        assert!(msg.is_some());
+
+        let ops_row = engine
+            .backend()
+            .list_generic("user")
+            .into_iter()
+            .find(|r| r.get("name").map(String::as_str) == Some("ops"))
+            .expect("ops user created");
+        assert_eq!(
+            ops_row.get("password").map(String::as_str),
+            Some("!"),
+            "cloud-init user without password must have locked password '!'"
+        );
+
+        let mut auth = openros_auth::AuthStore::with_admin_password("adminpw");
+        auth.sync_from_tables(
+            &engine.backend().list_generic("user/group"),
+            &engine.backend().list_generic("user"),
+        );
+        assert!(
+            auth.authenticate("ops", "", openros_auth::Policy::RestApi)
+                .is_err()
+        );
+        assert!(
+            auth.authenticate("ops", "", openros_auth::Policy::Local)
+                .is_err()
+        );
+    }
+
+    fn provision(user_data: &str) -> Engine<Box<dyn SystemBackend>> {
+        let mut engine: Engine<Box<dyn SystemBackend>> =
+            Engine::new(Box::new(openros_sys::MockBackend::new()));
+        // A fresh install: `admin` exists without a password.
+        let admin = BTreeMap::from([
+            ("name".to_string(), "admin".to_string()),
+            ("group".to_string(), "full".to_string()),
+            ("password".to_string(), String::new()),
+        ]);
+        engine.add_generic_entry("user", admin).unwrap();
+        let mut cfg = CloudInitConfig::default();
+        parse_user_data(user_data, &mut cfg);
+        provision_accounts(&mut engine, &cfg);
+        engine
+    }
+
+    fn field(engine: &Engine<Box<dyn SystemBackend>>, name: &str, key: &str) -> String {
+        engine
+            .backend()
+            .list_generic("user")
+            .iter()
+            .find(|r| r.get("name").map(String::as_str) == Some(name))
+            .and_then(|r| r.get(key).cloned())
+            .unwrap_or_default()
+    }
+
+    fn opens(engine: &Engine<Box<dyn SystemBackend>>, name: &str, password: &str) -> bool {
+        openros_auth::verify_password(password, &field(engine, name, "password"))
+    }
+
+    fn key_owners(engine: &Engine<Box<dyn SystemBackend>>) -> Vec<String> {
+        let mut owners: Vec<String> = engine
+            .backend()
+            .list_generic("user/ssh-keys")
+            .iter()
+            .map(|r| format!("{}:{}", r["user"], r["key"]))
+            .collect();
+        owners.sort();
+        owners
+    }
+
+    #[test]
+    fn cloud_init_gives_full_only_to_accounts_that_ask_for_it() {
+        let engine = provision(
+            "#cloud-config\nuser: boss\nssh_authorized_keys:\n  - ssh-ed25519 TOP\nusers:\n  - default\n  - name: ops\n    sudo: false\n    ssh_authorized_keys:\n      - ssh-ed25519 OPS\n  - name: lead\n    sudo:\n      - ALL=(ALL) NOPASSWD:ALL\n    ssh_authorized_keys:\n      - ssh-ed25519 LEAD\n  - name: wheel1\n    groups: [users, wheel]\n  - name: guest\n    groups: users, adm\n",
+        );
+        for (name, group) in [
+            ("boss", "full"),
+            ("lead", "full"),
+            ("wheel1", "full"),
+            ("ops", "read"),
+            ("guest", "read"),
+        ] {
+            assert_eq!(field(&engine, name, "group"), group, "{name}");
+        }
+        assert_eq!(
+            key_owners(&engine),
+            [
+                "boss:ssh-ed25519 TOP",
+                "lead:ssh-ed25519 LEAD",
+                "ops:ssh-ed25519 OPS"
+            ]
+        );
+    }
+
+    #[test]
+    fn cloud_init_restricted_password_never_opens_admin() {
+        for user_data in [
+            "users:\n  - name: ops\n    passwd: OpsPass-1\n  - name: dev\n",
+            "chpasswd:\n  list: |\n    ops:OpsPass-1\nusers:\n  - name: ops\n  - name: dev\n",
+        ] {
+            let engine = provision(user_data);
+            assert_eq!(field(&engine, "ops", "group"), "read");
+            assert!(opens(&engine, "ops", "OpsPass-1"), "{user_data}");
+            assert_eq!(field(&engine, "admin", "password"), "!", "{user_data}");
+            assert_eq!(field(&engine, "dev", "password"), "!", "{user_data}");
+        }
+        // A restricted account does not get the default password either.
+        let engine = provision("password: Boss-1\nusers:\n  - name: ops\n");
+        assert!(opens(&engine, "admin", "Boss-1"));
+        assert_eq!(field(&engine, "ops", "password"), "!");
+    }
+
+    #[test]
+    fn cloud_init_single_account_stays_manageable() {
+        let engine = provision("users:\n  - name: solo\n    passwd: Solo-1\n");
+        assert_eq!(field(&engine, "solo", "group"), "full");
+        assert!(opens(&engine, "admin", "Solo-1"));
+        // Refusing `sudo` is honoured.
+        let engine = provision("users:\n  - name: solo\n    sudo: false\n");
+        assert_eq!(field(&engine, "solo", "group"), "read");
+    }
+
+    /// Key rows as earlier releases wrote them: all under one account.
+    fn upgraded(user_data: &str, owner: &str) -> (Engine<Box<dyn SystemBackend>>, CloudInitConfig) {
+        let mut engine: Engine<Box<dyn SystemBackend>> =
+            Engine::new(Box::new(openros_sys::MockBackend::new()));
+        let mut cfg = CloudInitConfig::default();
+        parse_user_data(user_data, &mut cfg);
+        for key in &cfg.ssh_authorized_keys {
+            let row = BTreeMap::from([
+                ("user".to_string(), owner.to_string()),
+                ("key".to_string(), key.clone()),
+                ("comment".to_string(), "cloud-init".to_string()),
+            ]);
+            engine.add_generic_entry("user/ssh-keys", row).unwrap();
+        }
+        (engine, cfg)
+    }
+
+    #[test]
+    fn upgrade_moves_cloud_keys_to_their_accounts() {
+        let data = "user: boss\nssh_authorized_keys:\n  - ssh-ed25519 TOP\nusers:\n  - default\n  - name: ops\n    ssh_authorized_keys:\n      - ssh-ed25519 OPS\n  - name: dev\n    ssh_authorized_keys:\n      - ssh-ed25519 GONE\n";
+        let (mut engine, cfg) = upgraded(data, "boss");
+        let gone = engine
+            .backend()
+            .list_generic("user/ssh-keys")
+            .into_iter()
+            .find(|r| r["key"] == "ssh-ed25519 GONE")
+            .unwrap();
+        engine
+            .remove_generic_entry("user/ssh-keys", &gone[".id"])
+            .unwrap();
+        assert!(reassign_cloud_keys(&mut engine, &cfg).is_some());
+        assert_eq!(
+            key_owners(&engine),
+            ["boss:ssh-ed25519 TOP", "ops:ssh-ed25519 OPS"]
+        );
+        assert!(reassign_cloud_keys(&mut engine, &cfg).is_none());
+    }
+
+    #[test]
+    fn upgrade_never_takes_the_primary_account_last_way_in() {
+        let data = "user: boss\nusers:\n  - default\n  - name: ops\n    ssh_authorized_keys:\n      - ssh-ed25519 OPS\n";
+        let (mut engine, cfg) = upgraded(data, "boss");
+        assert!(reassign_cloud_keys(&mut engine, &cfg).is_some());
+        assert_eq!(
+            key_owners(&engine),
+            ["boss:ssh-ed25519 OPS", "ops:ssh-ed25519 OPS"]
+        );
+    }
+
+    #[test]
+    fn or01_default_wan_firewall_installed_on_first_boot() {
+        let mut engine: Engine<Box<dyn SystemBackend>> =
+            Engine::new(Box::new(openros_sys::MockBackend::new()));
+        let actions = apply_cloud_init_and_default_dhcp(&mut engine).unwrap();
+        assert!(
+            actions.iter().any(|a| a.contains("default-firewall")),
+            "first boot must install default WAN-blocking input firewall: {actions:?}"
+        );
+        let rules = engine.backend().list_firewall_rules("filter");
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.chain == "input" && r.action == "drop" && r.comment.contains("defconf")),
+            "default input drop rule for WAN must exist: {rules:?}"
+        );
+    }
+
+    fn boot(store: &std::path::Path, ports: usize) -> Engine<Box<dyn SystemBackend>> {
+        let mut mock = openros_sys::MockBackend::new();
+        let mut state = mock.snapshot();
+        state.interfaces.truncate(ports);
+        mock.restore(state).unwrap();
+        let backend: Box<dyn SystemBackend> = Box::new(mock);
+        let mut engine =
+            Engine::with_store(backend, openros_store::ConfigStore::new(store)).unwrap();
+        apply_cloud_init_and_default_dhcp(&mut engine).unwrap();
+        engine
+    }
+
+    fn temp_store(tag: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("openros-defconf-{tag}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn filter_rules(engine: &Engine<Box<dyn SystemBackend>>) -> usize {
+        engine.backend().list_firewall_rules("filter").len()
+    }
+
+    #[test]
+    fn default_firewall_is_installed_once_on_a_new_install() {
+        let store = temp_store("once");
+        let first = filter_rules(&boot(&store, 2));
+        assert_eq!(first, 5);
+        assert_eq!(filter_rules(&boot(&store, 2)), first);
+        let _ = std::fs::remove_file(&store);
+    }
+
+    fn filter6(engine: &Engine<Box<dyn SystemBackend>>) -> Vec<BTreeMap<String, String>> {
+        engine.backend().list_generic("ipv6/firewall/filter")
+    }
+
+    #[test]
+    fn default_ipv6_firewall_closes_the_wan_on_a_new_install_only() {
+        let store = temp_store("ipv6");
+        let mut engine = boot(&store, 2);
+        let rules = filter6(&engine);
+        assert_eq!(rules.len(), 10, "{rules:?}");
+        assert_eq!(filter6(&boot(&store, 2)).len(), 10);
+
+        let (nft, warnings) =
+            openros_firewall::render_nftables_resilient(&engine.backend().snapshot()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let v6 = nft
+            .split("table ip6 openros_v6 {")
+            .nth(1)
+            .expect("ip6 table");
+        for part in [
+            "meta l4proto icmpv6 counter accept",
+            "ip6 saddr fe80::/10 udp dport 546 counter accept",
+            "iifname \"ether1\" counter drop",
+        ] {
+            assert!(v6.contains(part), "{part}: {v6}");
+        }
+        let forward = v6.split("chain forward {").nth(1).expect("forward chain");
+        let forward = forward.split("\n  }").next().unwrap_or("");
+        let accept = forward.find("ct state { established, related, untracked }");
+        let drop = forward.find("iifname \"ether1\" counter drop");
+        assert!(accept.is_some() && drop > accept, "{forward}");
+
+        // Rules the administrator removed stay removed.
+        while !filter6(&engine).is_empty() {
+            engine
+                .execute("/ipv6 firewall filter remove 0", "admin")
+                .unwrap();
+        }
+        assert!(filter6(&boot(&store, 2)).is_empty());
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_ipv6_firewall_leaves_one_port_and_upgraded_routers_alone() {
+        let store = temp_store("ipv6-one-port");
+        assert!(filter6(&boot(&store, 1)).is_empty());
+        let _ = std::fs::remove_file(&store);
+
+        let store = temp_store("ipv6-upgrade");
+        let backend: Box<dyn SystemBackend> = Box::new(openros_sys::MockBackend::new());
+        openros_store::ConfigStore::new(&store)
+            .save(&backend.snapshot())
+            .unwrap();
+        assert!(filter6(&boot(&store, 2)).is_empty());
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_is_not_added_to_an_existing_configuration() {
+        let store = temp_store("upgrade");
+        let backend: Box<dyn SystemBackend> = Box::new(openros_sys::MockBackend::new());
+        // A configuration written by an earlier release has no pending flag.
+        openros_store::ConfigStore::new(&store)
+            .save(&backend.snapshot())
+            .unwrap();
+        assert_eq!(filter_rules(&boot(&store, 2)), 0);
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_rules_removed_by_the_admin_stay_removed() {
+        let store = temp_store("removed");
+        let mut engine = boot(&store, 2);
+        while filter_rules(&engine) > 0 {
+            engine
+                .execute("/ip firewall filter remove 0", "admin")
+                .unwrap();
+        }
+        assert_eq!(filter_rules(&boot(&store, 2)), 0);
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_never_closes_the_only_wired_port() {
+        let store = temp_store("one-port");
+        let engine = boot(&store, 1);
+        let rules = engine.backend().list_firewall_rules("filter");
+        assert!(
+            rules
+                .iter()
+                .all(|r| r.action != "drop" || !r.comment.contains("LAN")),
+            "{rules:?}"
+        );
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_returns_after_a_configuration_reset() {
+        let store = temp_store("reset");
+        let mut engine = boot(&store, 2);
+        engine
+            .execute("/system reset-configuration", "admin")
+            .unwrap();
+        assert_eq!(filter_rules(&engine), 5);
+        assert_eq!(filter6(&engine).len(), 10);
+        assert!(!engine.default_firewall_pending());
+        let rebooted = boot(&store, 2);
+        assert_eq!((filter_rules(&rebooted), filter6(&rebooted).len()), (5, 10));
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn a_reset_never_closes_the_only_wired_port() {
+        let store = temp_store("reset-one-port");
+        let mut engine = boot(&store, 1);
+        engine
+            .execute("/system reset-configuration", "admin")
+            .unwrap();
+        let rules = engine.backend().list_firewall_rules("filter");
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        assert!(
+            rules.iter().all(|r| !r.comment.contains("LAN")),
+            "{rules:?}"
+        );
+        assert!(filter6(&engine).is_empty());
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_is_completed_after_an_interrupted_first_boot() {
+        let store = temp_store("interrupted");
+        let backend: Box<dyn SystemBackend> = Box::new(openros_sys::MockBackend::new());
+        let mut cut = Engine::with_store(backend, openros_store::ConfigStore::new(&store)).unwrap();
+        cut.execute(
+            "/ip firewall filter add chain=input protocol=icmp action=accept comment=\"defconf: accept ICMP\"",
+            "admin",
+        )
+        .unwrap();
+        let engine = boot(&store, 2);
+        assert_eq!(filter_rules(&engine), 5);
+        assert!(!engine.default_firewall_pending());
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_leaves_rules_written_before_the_first_boot() {
+        let store = temp_store("own-rules");
+        let backend: Box<dyn SystemBackend> = Box::new(openros_sys::MockBackend::new());
+        let mut first =
+            Engine::with_store(backend, openros_store::ConfigStore::new(&store)).unwrap();
+        first
+            .execute(
+                "/ip firewall filter add chain=input action=accept comment=mine",
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(filter_rules(&boot(&store, 2)), 1);
+        assert_eq!(filter_rules(&boot(&store, 2)), 1);
+        let _ = std::fs::remove_file(&store);
+    }
+
+    #[test]
+    fn default_firewall_is_retried_after_a_failed_installation() {
+        let store = temp_store("retry");
+        let config = openros_store::ConfigStore::new(&store);
+        let rename_wan = |name: &str| {
+            let mut state = config.load().unwrap().unwrap();
+            state.interfaces[0].name = name.into();
+            config.save(&state).unwrap();
+        };
+        let mut state = openros_sys::MockBackend::new().snapshot();
+        state.default_firewall_pending = true;
+        config.save(&state).unwrap();
+
+        // A quote in the port name makes the WAN drop rule fail.
+        rename_wan("ether\"1");
+        let engine = boot(&store, 2);
+        assert_eq!(filter_rules(&engine), 4);
+        assert!(engine.default_firewall_pending());
+
+        rename_wan("ether1");
+        let engine = boot(&store, 2);
+        assert_eq!(filter_rules(&engine), 5);
+        assert!(!engine.default_firewall_pending());
+        let _ = std::fs::remove_file(&store);
     }
 }

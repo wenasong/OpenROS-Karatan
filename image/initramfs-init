@@ -1,8 +1,8 @@
 #!/bin/sh
-# Minimal BusyBox initramfs init for OpenROS-Rust (Linux next-20261229 / linux-next).
+# Minimal BusyBox initramfs init for OpenROS-Rust (Linux 7.3 LTS).
 # - Locates boot medium (prefers installed writable disk partition p1 over CD-ROM unless liveiso=1)
 # - Mounts persistent ext4 volume OPENROS-DATA (p2) on /mnt/rw
-# - Applies atomic in-place system/package upgrades (.orospkg or raw system.sqfs) & downgrades before mount
+# - Applies atomic in-place system/package upgrades (.orospkg, Ed25519-signed) & downgrades before mount
 # - Rolls back automatically to system.sqfs.bak if a newly upgraded rootfs fails to mount
 # - Stacks enabled modular extra packages (/rw/packages/*.sqfs) via OverlayFS multi-lowerdir
 set -e
@@ -37,6 +37,7 @@ mount -t tmpfs -o "mode=0755,size=${RUN_MB}M" tmpfs /run
 mount -t tmpfs -o "size=${TMP_MB}M" tmpfs /tmp
 
 ROOTFILE="system.sqfs"
+KERNEL_CHANGED=""
 DEBUG_SHELL=""
 FORCE_LIVEISO=""
 for arg in $(cat /proc/cmdline); do
@@ -134,7 +135,10 @@ apply_system_file() {
         h_src="$(sha256sum "$src" 2>/dev/null | awk '{print $1}')"
         h_dst="$(sha256sum "$dst" 2>/dev/null | awk '{print $1}')"
         if [ -n "$h_src" ] && [ "$h_src" = "$h_dst" ]; then
-            cp -f "$dst" "${dst}.bak" 2>/dev/null || true
+            # Through a temporary name: a cut-off .bak must never be rolled back to.
+            rm -f "${dst}.bak" "${dst}.bak.new"
+            cp -f "$dst" "${dst}.bak.new" 2>/dev/null && mv -f "${dst}.bak.new" "${dst}.bak" \
+                || rm -f "${dst}.bak.new"
             return 0
         fi
         rm -f "${dst}.new" "${dst}.bak"
@@ -151,9 +155,35 @@ apply_system_file() {
     return 1
 }
 
+# Start the kernel that is now on the boot medium. Never while a downgrade request is still on
+# /rw: the next boot would swap the files back and come here again.
+reboot_new_kernel() {
+    [ -n "$KERNEL_CHANGED" ] && [ -z "$FORCE_LIVEISO" ] || return 0
+    sync
+    if [ -e /mnt/rw/upgrade/downgrade.flag ]; then
+        echo "WARNING: downgrade request could not be removed; not rebooting"
+        return 0
+    fi
+    echo "OpenROS-Rust: kernel changed, rebooting once"
+    umount /mnt/ro 2>/dev/null || true
+    umount /mnt/iso 2>/dev/null || true
+    umount /mnt/rw 2>/dev/null || true
+    /bin/busybox reboot -f
+    sleep 60
+}
+kernel_hash() { sha256sum /mnt/iso/boot/vmlinuz 2>/dev/null | awk '{print $1}'; }
+# An unreadable kernel (boot medium not mounted) never counts as a change.
+kernel_differs() {
+    new_kernel="$(kernel_hash)"
+    [ -n "$new_kernel" ] && [ "$new_kernel" != "$1" ]
+}
+
 # 3. Apply scheduled extra package operations, downgrades, and staged/drop-in .orospkg updates
 if [ -n "$DATA_DEV" ]; then
     mkdir -p /mnt/rw/etc/openros /mnt/rw/files /mnt/rw/packages /mnt/rw/upgrade
+    # Upgrade & extra-package staging dirs are root-only: PID 1 applies their
+    # contents as root, so they must never be writable by non-root users.
+    chmod 700 /mnt/rw/upgrade /mnt/rw/packages 2>/dev/null || true
     echo "$DATA_DEV" > /run/openros-persistent
 
     # 3a. Scheduled extra package enable / disable / uninstall
@@ -185,6 +215,7 @@ if [ -n "$DATA_DEV" ]; then
         if is_writable_boot_dev && [ -f "/mnt/iso/boot/${ROOTFILE}.bak" ]; then
             echo "OpenROS-Rust: applying requested system downgrade on $BOOT_DEV..."
             if remount_boot_rw; then
+                old_kernel="$(kernel_hash)"
                 mv "/mnt/iso/boot/${ROOTFILE}" "/mnt/iso/boot/${ROOTFILE}.prev" 2>/dev/null || true
                 mv "/mnt/iso/boot/${ROOTFILE}.bak" "/mnt/iso/boot/${ROOTFILE}"
                 mv "/mnt/iso/boot/${ROOTFILE}.prev" "/mnt/iso/boot/${ROOTFILE}.bak" 2>/dev/null || true
@@ -200,75 +231,60 @@ if [ -n "$DATA_DEV" ]; then
                 fi
                 remount_boot_ro
                 log_upgrade "Downgraded base system from backup"
+                if kernel_differs "$old_kernel"; then KERNEL_CHANGED=1; fi
+                : > /run/openros-rollback
             else
                 log_upgrade "ERROR: could not remount $BOOT_DEV rw for downgrade"
             fi
         fi
-        rm -f /mnt/rw/upgrade/downgrade.flag
+        rm -f /mnt/rw/upgrade/downgrade.flag 2>/dev/null || true
     fi
 
-    # 3c. Staged online upgrades (/mnt/rw/upgrade/*.orospkg) & offline drop-ins (/mnt/rw/files/*.orospkg)
+    # 3c. Staged online upgrades ONLY from root-owned /mnt/rw/upgrade/*.orospkg (OR-12: never auto-install untrusted /mnt/rw/files/*.orospkg)
     #     Extract onto persistent ext4 (/mnt/rw/upgrade/.stage) so large core packages never exhaust tmpfs RAM.
     STAGE_DIR="/mnt/rw/upgrade/.stage"
-    for pkg in /mnt/rw/upgrade/*.orospkg /mnt/rw/files/*.orospkg; do
+    for pkg in /mnt/rw/upgrade/*.orospkg; do
         [ -f "$pkg" ] || continue
         PFILE="$(basename "$pkg")"
         echo "OpenROS-Rust: processing package ${PFILE} (boot=${BOOT_DEV})..."
+        # OR-12: Inspect tar entries before extraction (reject leading /, .., or symlinks)
+        if tar -tvf "$pkg" 2>/dev/null | grep -Eq '(^l|(^|[[:space:]])/|\.\.)'; then
+            log_upgrade "ERROR: rejected unsafe tar entries in ${PFILE}"
+            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
+            continue
+        fi
         rm -rf "$STAGE_DIR"
         mkdir -p "$STAGE_DIR" 2>/dev/null || {
             log_upgrade "ERROR: failed to create staging dir for ${PFILE}"
             continue
         }
-        # Inspect archive BEFORE extracting under PID 1: allow only regular flat files (no symlinks/hardlinks/../leading /)
-        TAR_LIST="$(tar -tvf "$pkg" 2>/dev/null || true)"
-        if [ -z "$TAR_LIST" ] || ! printf '%s\n' "$TAR_LIST" | awk '
-            BEGIN { bad = 0 }
-            {
-                mode = $1
-                name = $NF
-                if (substr(mode, 1, 1) != "-") { bad = 1; exit 1 }
-                if (name ~ /^\// || name ~ /\.\./ || name ~ /\// || name !~ /^[A-Za-z0-9._-]+$/) { bad = 1; exit 1 }
-            }
-            END { exit bad }
-        '; then
-            log_upgrade "ERROR: rejected unsafe archive members in ${PFILE}"
-            rm -rf "$STAGE_DIR"
-            mv "$pkg" "${pkg}.failed" 2>/dev/null || true
-            continue
-        fi
         if ! tar -xf "$pkg" -C "$STAGE_DIR" 2>/dev/null; then
             log_upgrade "ERROR: corrupt package ${PFILE}"
             rm -rf "$STAGE_DIR"
             mv "$pkg" "${pkg}.failed" 2>/dev/null || true
             continue
         fi
-        # Mandatory SHA256SUMS verification covering every extracted file
-        if [ ! -f "$STAGE_DIR/SHA256SUMS" ] || [ -L "$STAGE_DIR/SHA256SUMS" ]; then
-            log_upgrade "ERROR: missing mandatory SHA256SUMS in ${PFILE}"
+        # OR-12: Fail-closed SHA256SUMS verification (required inside every .orospkg)
+        if [ ! -f "$STAGE_DIR/SHA256SUMS" ] || ! (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+            log_upgrade "ERROR: missing or invalid SHA256SUMS in ${PFILE}"
             rm -rf "$STAGE_DIR"
             mv "$pkg" "${pkg}.failed" 2>/dev/null || true
             continue
         fi
-        if ! (cd "$STAGE_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
-            log_upgrade "ERROR: SHA256 verification failed for ${PFILE}"
+        # Mandatory Ed25519 signature over SHA256SUMS (pubkey embedded in the initramfs).
+        if [ ! -f /pkg-pubkey ] || [ ! -f "$STAGE_DIR/SHA256SUMS.sig" ] || [ ! -x /bin/openros-verify ] || \
+            ! /bin/openros-verify /pkg-pubkey "$STAGE_DIR/SHA256SUMS.sig" "$STAGE_DIR/SHA256SUMS" >/dev/null 2>&1; then
+            log_upgrade "ERROR: invalid or missing Ed25519 signature for ${PFILE}"
             rm -rf "$STAGE_DIR"
             mv "$pkg" "${pkg}.failed" 2>/dev/null || true
             continue
         fi
-        UNVERIFIED=0
-        for ext_f in "$STAGE_DIR"/*; do
-            [ -e "$ext_f" ] || continue
-            eb="$(basename "$ext_f")"
-            if [ -L "$ext_f" ] || [ ! -f "$ext_f" ]; then
-                UNVERIFIED=1; break
-            fi
-            [ "$eb" = "SHA256SUMS" ] && continue
-            if ! awk -v f="$eb" '$2 == f || $2 == ("*" f) { ok=1 } END { exit !ok }' "$STAGE_DIR/SHA256SUMS"; then
-                UNVERIFIED=1; break
-            fi
-        done
-        if [ "$UNVERIFIED" = "1" ]; then
-            log_upgrade "ERROR: unverified or non-regular file in ${PFILE}"
+        # Every extracted file must be listed in the signed SHA256SUMS.
+        if ! ls -A "$STAGE_DIR" | while IFS= read -r entry; do
+            case "$entry" in SHA256SUMS|SHA256SUMS.sig) continue ;; esac
+            awk '{sub(/^\*/, "", $2); print $2}' "$STAGE_DIR/SHA256SUMS" | grep -qxF "$entry" || exit 1
+        done; then
+            log_upgrade "ERROR: unsigned file in ${PFILE}"
             rm -rf "$STAGE_DIR"
             mv "$pkg" "${pkg}.failed" 2>/dev/null || true
             continue
@@ -277,7 +293,7 @@ if [ -n "$DATA_DEV" ]; then
         KIND=""
         NAME=""
         VERSION=""
-        if [ -f "$STAGE_DIR/manifest.env" ] && [ ! -L "$STAGE_DIR/manifest.env" ]; then
+        if [ -f "$STAGE_DIR/manifest.env" ]; then
             while IFS='=' read -r mk mv_val || [ -n "$mk" ]; do
                 mv_val="${mv_val#\"}"
                 mv_val="${mv_val%\"}"
@@ -290,31 +306,33 @@ if [ -n "$DATA_DEV" ]; then
                 esac
             done < "$STAGE_DIR/manifest.env"
         fi
-        if [ "$KIND" = "system" ] && [ -f "$STAGE_DIR/system.sqfs" ] && [ ! -L "$STAGE_DIR/system.sqfs" ]; then
+        if [ "$KIND" = "system" ] && [ -f "$STAGE_DIR/system.sqfs" ]; then
             if ! is_writable_boot_dev; then
                 log_upgrade "ERROR: boot medium $BOOT_DEV is read-only (eject ISO or run /system install)"
             elif remount_boot_rw; then
                 # [Q-02] Verify ALL system files (system.sqfs, initramfs, vmlinuz) succeed;
                 # roll back every swapped file and preserve the package if any write fails.
+                old_kernel="$(kernel_hash)"
                 OK_SYS=1
                 apply_system_file "$STAGE_DIR/system.sqfs" "$ROOTFILE" || OK_SYS=0
-                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/initramfs.cpio.xz" ] && [ ! -L "$STAGE_DIR/initramfs.cpio.xz" ]; then
+                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/initramfs.cpio.xz" ]; then
                     apply_system_file "$STAGE_DIR/initramfs.cpio.xz" initramfs.cpio.xz || OK_SYS=0
                 fi
-                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/vmlinuz" ] && [ ! -L "$STAGE_DIR/vmlinuz" ]; then
+                if [ "$OK_SYS" = "1" ] && [ -f "$STAGE_DIR/vmlinuz" ]; then
                     apply_system_file "$STAGE_DIR/vmlinuz" vmlinuz || OK_SYS=0
                 fi
                 if [ "$OK_SYS" = "1" ]; then
-                    if [ -f "$STAGE_DIR/grub.cfg" ] && [ ! -L "$STAGE_DIR/grub.cfg" ]; then
+                    if [ -f "$STAGE_DIR/grub.cfg" ]; then
                         mkdir -p /mnt/iso/boot/grub 2>/dev/null || true
                         cp "$STAGE_DIR/grub.cfg" /mnt/iso/boot/grub/grub.cfg 2>/dev/null || true
                     fi
-                    if [ -f "$STAGE_DIR/BOOTX64.EFI" ] && [ ! -L "$STAGE_DIR/BOOTX64.EFI" ]; then
+                    if [ -f "$STAGE_DIR/BOOTX64.EFI" ]; then
                         mkdir -p /mnt/iso/EFI/BOOT 2>/dev/null || true
                         cp "$STAGE_DIR/BOOTX64.EFI" /mnt/iso/EFI/BOOT/BOOTX64.EFI 2>/dev/null || true
                     fi
                     remount_boot_ro
                     rm -f "$pkg"
+                    if kernel_differs "$old_kernel"; then KERNEL_CHANGED=1; fi
                     log_upgrade "Upgraded base system to ${VERSION:-unknown} on ${BOOT_DEV}"
                 else
                     for f_rb in "$ROOTFILE" initramfs.cpio.xz vmlinuz; do
@@ -365,32 +383,36 @@ if [ -n "$DATA_DEV" ]; then
         rm -rf "$STAGE_DIR"
     done
 
-    # 3d. Raw system.sqfs drop-in convenience (/mnt/rw/files/system.sqfs)
-    if [ -f /mnt/rw/files/system.sqfs ]; then
-        if is_writable_boot_dev && remount_boot_rw; then
-            echo "OpenROS-Rust: applying raw system.sqfs upgrade on ${BOOT_DEV}..."
-            if apply_system_file /mnt/rw/files/system.sqfs "$ROOTFILE"; then
-                remount_boot_ro
-                rm -f /mnt/rw/files/system.sqfs
-                log_upgrade "Upgraded base system from raw system.sqfs"
-            else
-                remount_boot_ro
-                log_upgrade "ERROR: failed writing raw system.sqfs to ${BOOT_DEV}"
-            fi
-        fi
-    fi
+    # OR-12: Raw unverified /mnt/rw/files/system.sqfs auto-install has been removed for security.
 fi
+
+# A new kernel was just written (upgrade or downgrade): start it now.
+reboot_new_kernel
 
 # 4. Mount base SquashFS with automatic rollback to .bak if corrupted
 if ! mount -t squashfs -o ro,loop "/mnt/iso/boot/$ROOTFILE" /mnt/ro 2>/dev/null; then
     if is_writable_boot_dev && [ -f "/mnt/iso/boot/${ROOTFILE}.bak" ]; then
         echo "WARNING: $ROOTFILE failed to mount; rolling back to ${ROOTFILE}.bak..."
+        old_kernel="$(kernel_hash)"
         if remount_boot_rw; then
+            # The kernel and initramfs saved with that image belong to it. They go first: if
+            # power fails halfway, the image is still broken and the next boot finishes the job.
+            for f_rb in initramfs.cpio.xz vmlinuz; do
+                [ ! -f "/mnt/iso/boot/${f_rb}.bak" ] || mv -f "/mnt/iso/boot/${f_rb}.bak" "/mnt/iso/boot/${f_rb}" || true
+            done
             mv "/mnt/iso/boot/${ROOTFILE}.bak" "/mnt/iso/boot/$ROOTFILE"
+            sync
             remount_boot_ro
         fi
         mount -t squashfs -o ro,loop "/mnt/iso/boot/$ROOTFILE" /mnt/ro
         log_upgrade "Rolled back to previous working system image"
+        : > /run/openros-rollback
+        # Only once the backups are gone, so a second rollback cannot follow.
+        if [ ! -e "/mnt/iso/boot/${ROOTFILE}.bak" ] && [ ! -e /mnt/iso/boot/vmlinuz.bak ] \
+            && kernel_differs "$old_kernel"; then
+            KERNEL_CHANGED=1
+            reboot_new_kernel
+        fi
     else
         echo "ERROR: failed to mount $ROOTFILE"
         exec /bin/sh

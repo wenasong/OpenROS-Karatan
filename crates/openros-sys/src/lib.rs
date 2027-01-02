@@ -89,8 +89,36 @@ pub struct RouteRecord {
     pub blackhole: bool,
     #[serde(default)]
     pub dynamic: bool,
+    /// Origin of a kernel route as a RouterOS-style label (`bgp`, `connect`, `dhcp`, ...).
+    /// Empty for routes configured through OpenROS.
+    #[serde(default)]
+    pub protocol: String,
     pub disabled: bool,
     pub comment: String,
+    /// RouterOS route scope: how far this route may be used to resolve
+    /// another route's gateway (connected=10, static default=30).
+    #[serde(default = "default_route_scope")]
+    pub scope: u8,
+    /// RouterOS target-scope: the largest scope a route resolving this
+    /// route's gateway may have.
+    #[serde(default = "default_route_target_scope")]
+    pub target_scope: u8,
+    /// RouterOS check-gateway: "", "ping" or "arp". A failing check makes
+    /// the route inactive without deleting its configuration.
+    #[serde(default)]
+    pub check_gateway: String,
+    /// Runtime state: false while check-gateway fails or the gateway does
+    /// not resolve. Recomputed by the daemon; persisted value is a hint.
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+pub fn default_route_scope() -> u8 {
+    30
+}
+
+pub fn default_route_target_scope() -> u8 {
+    10
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,6 +677,55 @@ pub struct VrfRecord {
     pub comment: String,
 }
 
+/// First routing table id handed out to a VRF created without `table=`.
+pub const VRF_TABLE_ID_BASE: u32 = 100;
+
+/// Linux reserves these routing table ids: 0 (unspec), 253 (default),
+/// 254 (main) and 255 (local). A VRF must never claim one of them, or its
+/// routes would land in a table the rest of the system already uses.
+pub fn vrf_table_id_is_reserved(table: u32) -> bool {
+    matches!(table, 0 | 253 | 254 | 255)
+}
+
+/// Lowest free VRF table id at or above [`VRF_TABLE_ID_BASE`], skipping ids
+/// already owned by an existing VRF and the reserved ids. Returns `None`
+/// only when the whole u32 space above the base is exhausted; the scan
+/// stops after at most `existing.len() + 4` steps because every step either
+/// passes an id an existing VRF owns or one of the reserved ids.
+pub fn next_free_vrf_table_id(existing: &[VrfRecord]) -> Option<u32> {
+    let mut candidate = VRF_TABLE_ID_BASE;
+    loop {
+        if !vrf_table_id_is_reserved(candidate) && !existing.iter().any(|v| v.table == candidate) {
+            return Some(candidate);
+        }
+        candidate = candidate.checked_add(1)?;
+    }
+}
+
+/// Validate a VRF about to be created against the existing ones. Sharing a
+/// table id would merge two routing domains into one kernel table, so a
+/// duplicate is refused instead of silently accepted.
+pub fn check_vrf_add(existing: &[VrfRecord], name: &str, table: u32) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("VRF name cannot be empty".into());
+    }
+    if existing.iter().any(|v| v.name == name) {
+        return Err(format!("VRF '{name}' already exists"));
+    }
+    if vrf_table_id_is_reserved(table) {
+        return Err(format!(
+            "VRF table {table} is reserved (0=unspec, 253=default, 254=main, 255=local)"
+        ));
+    }
+    if let Some(owner) = existing.iter().find(|v| v.table == table) {
+        return Err(format!(
+            "VRF table {table} is already used by VRF '{}'",
+            owner.name
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirewallRuleRecord {
     pub id: String,
@@ -660,6 +737,11 @@ pub struct FirewallRuleRecord {
     pub comment: String,
 }
 
+/// Largest address-list entry set accepted by an atomic replace.
+/// Bounds the in-memory set a bulk refresh can install on small
+/// routers; single-entry `add_address_list` is unchanged.
+pub const MAX_ADDRESS_LIST_ENTRIES: usize = 300_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressListRecord {
     pub id: String,
@@ -667,6 +749,15 @@ pub struct AddressListRecord {
     pub address: String,
     pub disabled: bool,
     pub comment: String,
+    #[serde(default)]
+    pub created_at: u32,
+}
+
+fn current_epoch_secs_u32() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().min(u32::MAX as u64) as u32)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -816,6 +907,120 @@ pub fn compute_pool_stats(pool: &IpPoolRecord, used_records: &[PoolUsedRecord]) 
     }
 }
 
+/// One live claim on an IPv4 address, from any service (DHCP, hotspot,
+/// PPPoE/L2TP/SSTP/... PPP sessions, runtime pool allocations).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoolClaim {
+    pub address: String,
+    pub service: String,
+    pub interface: String,
+    pub user: String,
+    pub mac_address: String,
+}
+
+/// Read-only inventory of one pool: unique totals plus compressed free ranges.
+/// Computed with interval arithmetic only, so huge pools never expand per-IP.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoolInventory {
+    pub pool: String,
+    pub total: u64,
+    pub used: u64,
+    pub free: u64,
+    /// Addresses inside the pool claimed by more than one distinct claim.
+    pub conflicts: u64,
+    /// Compressed free ranges, e.g. `10.0.0.12-10.0.0.20,10.0.0.30`.
+    pub free_ranges: String,
+}
+
+fn merge_intervals(mut iv: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    iv.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (s, e) in iv {
+        if let Some(last) = out.last_mut()
+            && s <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(e);
+            continue;
+        }
+        out.push((s, e));
+    }
+    out
+}
+
+/// Build per-pool inventory from live claims. Overlapping pool ranges count
+/// once, duplicate claims on one address count once for `used` and surface
+/// in `conflicts`, and claims outside a pool never inflate its numbers.
+pub fn build_pool_inventory(pools: &[IpPoolRecord], claims: &[PoolClaim]) -> Vec<PoolInventory> {
+    // Distinct claims per address (identical service+user+mac merged by caller
+    // enrichment; here exact duplicates collapse too).
+    let mut by_addr: std::collections::BTreeMap<
+        u32,
+        std::collections::BTreeSet<(String, String, String)>,
+    > = std::collections::BTreeMap::new();
+    for c in claims {
+        if let Ok(ip) = Ipv4Addr::from_str(c.address.trim()) {
+            by_addr.entry(u32::from(ip)).or_default().insert((
+                c.service.clone(),
+                c.user.clone(),
+                c.mac_address.to_ascii_lowercase(),
+            ));
+        }
+    }
+    pools
+        .iter()
+        .map(|pool| {
+            let ranges = merge_intervals(
+                pool.ranges
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|part| linux::parse_pool_range(part).ok())
+                    .map(|(s, e)| (u32::from(s), u32::from(e)))
+                    .collect(),
+            );
+            let total: u64 = ranges
+                .iter()
+                .map(|(s, e)| u64::from(*e) - u64::from(*s) + 1)
+                .sum();
+            let mut used = 0u64;
+            let mut conflicts = 0u64;
+            let mut free_parts: Vec<String> = Vec::new();
+            for (s, e) in &ranges {
+                let mut cur = *s;
+                for (addr, owners) in by_addr.range(*s..=*e) {
+                    used += 1;
+                    if owners.len() > 1 {
+                        conflicts += 1;
+                    }
+                    if *addr > cur {
+                        free_parts.push(fmt_ip_range(cur, addr - 1));
+                    }
+                    cur = addr.saturating_add(1);
+                }
+                if cur <= *e {
+                    free_parts.push(fmt_ip_range(cur, *e));
+                }
+            }
+            PoolInventory {
+                pool: pool.name.clone(),
+                total,
+                used,
+                free: total.saturating_sub(used),
+                conflicts,
+                free_ranges: free_parts.join(","),
+            }
+        })
+        .collect()
+}
+
+fn fmt_ip_range(start: u32, end: u32) -> String {
+    if start == end {
+        Ipv4Addr::from(start).to_string()
+    } else {
+        format!("{}-{}", Ipv4Addr::from(start), Ipv4Addr::from(end))
+    }
+}
+
 /// Allocate the next free IPv4 address from `pool_name` (following `next-pool` chain if exhausted).
 pub fn allocate_from_pool(
     pools: &[IpPoolRecord],
@@ -941,6 +1146,15 @@ pub struct DnsStaticRecord {
     pub record_type: String,
     pub disabled: bool,
     pub comment: String,
+    /// RouterOS `type=FWD` forward-zone target: name of an entry in `/ip dns forwarders`.
+    #[serde(default)]
+    pub forward_to: String,
+    /// RouterOS `match-subdomain=yes` for FWD entries.
+    #[serde(default)]
+    pub match_subdomain: bool,
+    /// RouterOS `regexp=` pattern for regex-matched static entries.
+    #[serde(default)]
+    pub regexp: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -958,6 +1172,13 @@ pub struct ResourceSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateSnapshot {
     pub identity: String,
+    /// A new or reset router whose default firewall is not installed yet.
+    #[serde(default)]
+    pub default_firewall_pending: bool,
+    /// Set on new and reset routers: `www` and `api` are for HTTPS and API-SSL until the
+    /// administrator says from where else. Absent in older configurations.
+    #[serde(default)]
+    pub management_tls_only: bool,
     pub interfaces: Vec<InterfaceRecord>,
     #[serde(default)]
     pub interface_lists: Vec<InterfaceListRecord>,
@@ -1120,6 +1341,10 @@ pub trait SystemBackend: Send {
     fn set_address_disabled(&mut self, id_or_index: &str, disabled: bool) -> Result<(), String>;
 
     fn list_routes(&self) -> Vec<RouteRecord>;
+    /// Only the routes saved in the configuration, without reading the kernel route table.
+    fn list_configured_routes(&self) -> Vec<RouteRecord> {
+        self.list_routes()
+    }
     fn add_route(
         &mut self,
         dst: String,
@@ -1138,6 +1363,41 @@ pub trait SystemBackend: Send {
     ) -> Result<(), String>;
     fn remove_route(&mut self, id_or_index: &str) -> Result<(), String>;
     fn set_route_disabled(&mut self, id_or_index: &str, disabled: bool) -> Result<(), String>;
+    /// add_route with RouterOS scope/target-scope/check-gateway.
+    #[allow(clippy::too_many_arguments)]
+    fn add_route_ext(
+        &mut self,
+        dst: String,
+        gateway: String,
+        distance: u8,
+        comment: String,
+        scope: u8,
+        target_scope: u8,
+        check_gateway: String,
+    ) -> Result<String, String> {
+        let _ = (scope, target_scope, check_gateway);
+        self.add_route(dst, gateway, distance, comment)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn set_route_ext(
+        &mut self,
+        id_or_index: &str,
+        dst: Option<String>,
+        gateway: Option<String>,
+        distance: Option<u8>,
+        disabled: Option<bool>,
+        comment: Option<String>,
+        scope: Option<u8>,
+        target_scope: Option<u8>,
+        check_gateway: Option<String>,
+    ) -> Result<(), String> {
+        let _ = (scope, target_scope, check_gateway);
+        self.set_route(id_or_index, dst, gateway, distance, disabled, comment)
+    }
+    /// Mark a route active/inactive (check-gateway result) and re-render.
+    fn set_route_active(&mut self, _id_or_index: &str, _active: bool) -> Result<(), String> {
+        Ok(())
+    }
 
     fn list_ipv6_addresses(&self) -> Vec<Ipv6AddressRecord>;
     fn add_ipv6_address(
@@ -1230,11 +1490,26 @@ pub trait SystemBackend: Send {
         comment: String,
     ) -> Result<String, String>;
     fn remove_address_list(&mut self, id_or_index: &str) -> Result<(), String>;
+    /// Update an address-list entry in place, keeping its `.id` and position in the table.
+    fn set_address_list(
+        &mut self,
+        id_or_index: &str,
+        list: Option<String>,
+        address: Option<String>,
+        comment: Option<String>,
+    ) -> Result<(), String>;
     fn set_address_list_disabled(
         &mut self,
         id_or_index: &str,
         disabled: bool,
     ) -> Result<(), String>;
+    /// Atomically replace the whole address-list entry set: every
+    /// entry is validated first and the swap happens in one step, so
+    /// an `Err` leaves the previous entries untouched. Entries with
+    /// an empty `id` are assigned fresh ids; non-empty ids must be
+    /// unique. Bulk refreshes use this instead of an add/remove
+    /// sequence that could stop halfway.
+    fn replace_address_lists(&mut self, entries: Vec<AddressListRecord>) -> Result<(), String>;
 
     fn list_pools(&self) -> Vec<IpPoolRecord>;
     fn add_pool(
@@ -1362,6 +1637,21 @@ pub trait SystemBackend: Send {
         record_type: String,
         comment: String,
     ) -> Result<String, String>;
+    /// RouterOS-extended static entry: `type=FWD` with `forward-to`/`match-subdomain`, or `regexp=`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_dns_static_ex(
+        &mut self,
+        name: String,
+        address: String,
+        record_type: String,
+        comment: String,
+        forward_to: String,
+        match_subdomain: bool,
+        regexp: String,
+    ) -> Result<String, String> {
+        let _ = (forward_to, match_subdomain, regexp);
+        self.add_dns_static(name, address, record_type, comment)
+    }
     fn remove_dns_static(&mut self, id_or_index: &str) -> Result<(), String>;
     fn set_dns_static(
         &mut self,
@@ -1389,6 +1679,8 @@ pub trait SystemBackend: Send {
     ) -> Result<(), String>;
     fn remove_generic(&mut self, table: &str, id_or_index: &str) -> Result<(), String>;
 
+    fn set_default_firewall_pending(&mut self, pending: bool);
+    fn set_management_tls_only(&mut self, on: bool);
     fn snapshot(&self) -> StateSnapshot;
     fn restore(&mut self, snapshot: StateSnapshot) -> Result<(), String>;
 }
@@ -1555,6 +1847,9 @@ impl SystemBackend for Box<dyn SystemBackend> {
     fn list_routes(&self) -> Vec<RouteRecord> {
         (**self).list_routes()
     }
+    fn list_configured_routes(&self) -> Vec<RouteRecord> {
+        (**self).list_configured_routes()
+    }
     fn add_route(
         &mut self,
         dst: String,
@@ -1580,6 +1875,55 @@ impl SystemBackend for Box<dyn SystemBackend> {
     }
     fn set_route_disabled(&mut self, id_or_index: &str, disabled: bool) -> Result<(), String> {
         (**self).set_route_disabled(id_or_index, disabled)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn add_route_ext(
+        &mut self,
+        dst: String,
+        gateway: String,
+        distance: u8,
+        comment: String,
+        scope: u8,
+        target_scope: u8,
+        check_gateway: String,
+    ) -> Result<String, String> {
+        (**self).add_route_ext(
+            dst,
+            gateway,
+            distance,
+            comment,
+            scope,
+            target_scope,
+            check_gateway,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn set_route_ext(
+        &mut self,
+        id_or_index: &str,
+        dst: Option<String>,
+        gateway: Option<String>,
+        distance: Option<u8>,
+        disabled: Option<bool>,
+        comment: Option<String>,
+        scope: Option<u8>,
+        target_scope: Option<u8>,
+        check_gateway: Option<String>,
+    ) -> Result<(), String> {
+        (**self).set_route_ext(
+            id_or_index,
+            dst,
+            gateway,
+            distance,
+            disabled,
+            comment,
+            scope,
+            target_scope,
+            check_gateway,
+        )
+    }
+    fn set_route_active(&mut self, id_or_index: &str, active: bool) -> Result<(), String> {
+        (**self).set_route_active(id_or_index, active)
     }
     fn list_ipv6_addresses(&self) -> Vec<Ipv6AddressRecord> {
         (**self).list_ipv6_addresses()
@@ -1712,12 +2056,24 @@ impl SystemBackend for Box<dyn SystemBackend> {
     fn remove_address_list(&mut self, id_or_index: &str) -> Result<(), String> {
         (**self).remove_address_list(id_or_index)
     }
+    fn set_address_list(
+        &mut self,
+        id_or_index: &str,
+        list: Option<String>,
+        address: Option<String>,
+        comment: Option<String>,
+    ) -> Result<(), String> {
+        (**self).set_address_list(id_or_index, list, address, comment)
+    }
     fn set_address_list_disabled(
         &mut self,
         id_or_index: &str,
         disabled: bool,
     ) -> Result<(), String> {
         (**self).set_address_list_disabled(id_or_index, disabled)
+    }
+    fn replace_address_lists(&mut self, entries: Vec<AddressListRecord>) -> Result<(), String> {
+        (**self).replace_address_lists(entries)
     }
     fn list_pools(&self) -> Vec<IpPoolRecord> {
         (**self).list_pools()
@@ -1914,6 +2270,26 @@ impl SystemBackend for Box<dyn SystemBackend> {
     ) -> Result<String, String> {
         (**self).add_dns_static(name, address, record_type, comment)
     }
+    fn add_dns_static_ex(
+        &mut self,
+        name: String,
+        address: String,
+        record_type: String,
+        comment: String,
+        forward_to: String,
+        match_subdomain: bool,
+        regexp: String,
+    ) -> Result<String, String> {
+        (**self).add_dns_static_ex(
+            name,
+            address,
+            record_type,
+            comment,
+            forward_to,
+            match_subdomain,
+            regexp,
+        )
+    }
     fn remove_dns_static(&mut self, id_or_index: &str) -> Result<(), String> {
         (**self).remove_dns_static(id_or_index)
     }
@@ -1948,6 +2324,12 @@ impl SystemBackend for Box<dyn SystemBackend> {
     fn remove_generic(&mut self, table: &str, id_or_index: &str) -> Result<(), String> {
         (**self).remove_generic(table, id_or_index)
     }
+    fn set_default_firewall_pending(&mut self, pending: bool) {
+        (**self).set_default_firewall_pending(pending)
+    }
+    fn set_management_tls_only(&mut self, on: bool) {
+        (**self).set_management_tls_only(on)
+    }
     fn snapshot(&self) -> StateSnapshot {
         (**self).snapshot()
     }
@@ -1968,6 +2350,8 @@ fn is_valid_mac(raw: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct MockBackend {
     identity: String,
+    default_firewall_pending: bool,
+    management_tls_only: bool,
     interfaces: Vec<InterfaceRecord>,
     interface_lists: Vec<InterfaceListRecord>,
     interface_list_members: Vec<InterfaceListMemberRecord>,
@@ -2033,13 +2417,13 @@ fn default_user_groups() -> Vec<BTreeMap<String, String>> {
         (
             "*G1",
             "full",
-            "local,ssh,reboot,read,write,policy,test,winbox,password,web,sensitive,api,rest-api",
+            "local,ssh,ftp,reboot,read,write,policy,test,winbox,password,web,sensitive,api,rest-api",
             "Full administrative access",
         ),
         (
             "*G2",
             "write",
-            "local,ssh,reboot,read,write,test,winbox,password,web,api,rest-api",
+            "local,ssh,ftp,reboot,read,write,test,winbox,password,web,api,rest-api",
             "Read/write network configuration",
         ),
         (
@@ -2493,6 +2877,8 @@ impl MockBackend {
         ensure_builtin_ppp_and_vpn_tables(&mut generic_tables);
         Self {
             identity: "OpenROS-Rust".to_string(),
+            default_firewall_pending: false,
+            management_tls_only: false,
             interfaces: vec![
                 InterfaceRecord {
                     name: "ether1".into(),
@@ -3485,6 +3871,28 @@ impl SystemBackend for MockBackend {
         distance: u8,
         comment: String,
     ) -> Result<String, String> {
+        self.add_route_ext(
+            dst,
+            gateway,
+            distance,
+            comment,
+            default_route_scope(),
+            default_route_target_scope(),
+            String::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_route_ext(
+        &mut self,
+        dst: String,
+        gateway: String,
+        distance: u8,
+        comment: String,
+        scope: u8,
+        target_scope: u8,
+        check_gateway: String,
+    ) -> Result<String, String> {
         if openros_model::Value::parse_cidr(&dst).is_none() {
             return Err(format!("invalid dst-address '{dst}'"));
         }
@@ -3498,8 +3906,13 @@ impl SystemBackend for MockBackend {
             distance,
             blackhole: is_blackhole,
             dynamic: false,
+            protocol: String::new(),
             disabled: false,
             comment,
+            scope,
+            target_scope,
+            check_gateway,
+            active: true,
         });
         Ok(id)
     }
@@ -3545,6 +3958,41 @@ impl SystemBackend for MockBackend {
     fn set_route_disabled(&mut self, id_or_index: &str, disabled: bool) -> Result<(), String> {
         let idx = Self::resolve_index(&self.routes, id_or_index, |r| &r.id)?;
         self.routes[idx].disabled = disabled;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_route_ext(
+        &mut self,
+        id_or_index: &str,
+        dst: Option<String>,
+        gateway: Option<String>,
+        distance: Option<u8>,
+        disabled: Option<bool>,
+        comment: Option<String>,
+        scope: Option<u8>,
+        target_scope: Option<u8>,
+        check_gateway: Option<String>,
+    ) -> Result<(), String> {
+        self.set_route(id_or_index, dst, gateway, distance, disabled, comment)?;
+        let idx =
+            Self::resolve_index_or_name(&self.routes, id_or_index, |r| &r.id, |r| &r.dst_address)?;
+        if let Some(v) = scope {
+            self.routes[idx].scope = v;
+        }
+        if let Some(v) = target_scope {
+            self.routes[idx].target_scope = v;
+        }
+        if let Some(v) = check_gateway {
+            self.routes[idx].check_gateway = v;
+            self.routes[idx].active = true;
+        }
+        Ok(())
+    }
+
+    fn set_route_active(&mut self, id_or_index: &str, active: bool) -> Result<(), String> {
+        let idx = Self::resolve_index(&self.routes, id_or_index, |r| &r.id)?;
+        self.routes[idx].active = active;
         Ok(())
     }
 
@@ -3689,12 +4137,7 @@ impl SystemBackend for MockBackend {
         table: u32,
         comment: String,
     ) -> Result<String, String> {
-        if name.trim().is_empty() {
-            return Err("VRF name cannot be empty".into());
-        }
-        if self.vrfs.iter().any(|v| v.name == name) {
-            return Err(format!("VRF '{name}' already exists"));
-        }
+        check_vrf_add(&self.vrfs, &name, table)?;
         let id = self.alloc_id();
         self.vrfs.push(VrfRecord {
             id: id.clone(),
@@ -3912,6 +4355,7 @@ impl SystemBackend for MockBackend {
             address,
             disabled: false,
             comment,
+            created_at: current_epoch_secs_u32(),
         });
         Ok(id)
     }
@@ -3922,6 +4366,35 @@ impl SystemBackend for MockBackend {
         Ok(())
     }
 
+    fn set_address_list(
+        &mut self,
+        id_or_index: &str,
+        list: Option<String>,
+        address: Option<String>,
+        comment: Option<String>,
+    ) -> Result<(), String> {
+        let idx = Self::resolve_index(&self.address_lists, id_or_index, |a| &a.id)?;
+        // Validate before touching the record so a rejected edit leaves the entry untouched,
+        // matching the checks add_address_list applies.
+        if list.as_ref().is_some_and(|l| l.trim().is_empty()) {
+            return Err("address-list name cannot be empty".into());
+        }
+        if address.as_ref().is_some_and(|a| a.trim().is_empty()) {
+            return Err("address-list entry address cannot be empty".into());
+        }
+        let rec = &mut self.address_lists[idx];
+        if let Some(l) = list {
+            rec.list = l;
+        }
+        if let Some(a) = address {
+            rec.address = a;
+        }
+        if let Some(c) = comment {
+            rec.comment = c;
+        }
+        Ok(())
+    }
+
     fn set_address_list_disabled(
         &mut self,
         id_or_index: &str,
@@ -3929,6 +4402,54 @@ impl SystemBackend for MockBackend {
     ) -> Result<(), String> {
         let idx = Self::resolve_index(&self.address_lists, id_or_index, |a| &a.id)?;
         self.address_lists[idx].disabled = disabled;
+        Ok(())
+    }
+
+    fn replace_address_lists(&mut self, mut entries: Vec<AddressListRecord>) -> Result<(), String> {
+        // Validate everything before touching live state: any error
+        // below leaves the previous entry set exactly as it was.
+        if entries.len() > MAX_ADDRESS_LIST_ENTRIES {
+            return Err(format!(
+                "{} address-list entries exceeds the {MAX_ADDRESS_LIST_ENTRIES} entry limit",
+                entries.len()
+            ));
+        }
+        let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for entry in &entries {
+            if entry.list.trim().is_empty() {
+                return Err("address-list name cannot be empty".into());
+            }
+            if entry.address.trim().is_empty() {
+                return Err("address-list entry address cannot be empty".into());
+            }
+            if !entry.id.is_empty() && !seen.insert(entry.id.as_str()) {
+                return Err(format!("duplicate address-list id '{}'", entry.id));
+            }
+        }
+        // Assign ids to new entries, skipping ids already present in
+        // the replacement set. `alloc_id` always advances, and at
+        // most `entries.len()` ids are taken, so this terminates.
+        let mut taken: std::collections::BTreeSet<String> =
+            seen.into_iter().map(str::to_string).collect();
+        for entry in &mut entries {
+            if entry.id.is_empty() {
+                loop {
+                    let id = self.alloc_id();
+                    if taken.insert(id.clone()) {
+                        entry.id = id;
+                        break;
+                    }
+                }
+            }
+        }
+        // New or legacy entries without a timestamp get the swap time.
+        let now = current_epoch_secs_u32();
+        for entry in &mut entries {
+            if entry.created_at == 0 {
+                entry.created_at = now;
+            }
+        }
+        self.address_lists = entries;
         Ok(())
     }
 
@@ -4378,11 +4899,45 @@ impl SystemBackend for MockBackend {
         record_type: String,
         comment: String,
     ) -> Result<String, String> {
-        if name.trim().is_empty() {
-            return Err("DNS static name cannot be empty".into());
-        }
-        if IpAddr::from_str(&address).is_err() {
-            return Err(format!("invalid DNS static address '{address}'"));
+        self.add_dns_static_ex(
+            name,
+            address,
+            record_type,
+            comment,
+            String::new(),
+            false,
+            String::new(),
+        )
+    }
+
+    fn add_dns_static_ex(
+        &mut self,
+        name: String,
+        address: String,
+        record_type: String,
+        comment: String,
+        forward_to: String,
+        match_subdomain: bool,
+        regexp: String,
+    ) -> Result<String, String> {
+        let is_fwd = record_type.eq_ignore_ascii_case("FWD");
+        if is_fwd {
+            if forward_to.trim().is_empty() {
+                return Err("FWD static record requires forward-to".into());
+            }
+            if name.trim().is_empty() && regexp.trim().is_empty() {
+                return Err("DNS static name cannot be empty".into());
+            }
+        } else {
+            if name.trim().is_empty() && regexp.trim().is_empty() {
+                return Err("DNS static name cannot be empty".into());
+            }
+            if !regexp.trim().is_empty() && regex::Regex::new(&regexp).is_err() {
+                return Err(format!("invalid regexp '{regexp}'"));
+            }
+            if IpAddr::from_str(&address).is_err() {
+                return Err(format!("invalid DNS static address '{address}'"));
+            }
         }
         let id = self.alloc_id();
         self.dns_static.push(DnsStaticRecord {
@@ -4392,6 +4947,9 @@ impl SystemBackend for MockBackend {
             record_type,
             disabled: false,
             comment,
+            forward_to,
+            match_subdomain,
+            regexp,
         });
         Ok(id)
     }
@@ -4631,9 +5189,18 @@ impl SystemBackend for MockBackend {
         Ok(())
     }
 
+    fn set_default_firewall_pending(&mut self, pending: bool) {
+        self.default_firewall_pending = pending;
+    }
+    fn set_management_tls_only(&mut self, on: bool) {
+        self.management_tls_only = on;
+    }
+
     fn snapshot(&self) -> StateSnapshot {
         StateSnapshot {
             identity: self.identity.clone(),
+            default_firewall_pending: self.default_firewall_pending,
+            management_tls_only: self.management_tls_only,
             interfaces: self.interfaces.clone(),
             interface_lists: self.interface_lists.clone(),
             interface_list_members: self.interface_list_members.clone(),
@@ -4661,6 +5228,8 @@ impl SystemBackend for MockBackend {
 
     fn restore(&mut self, snapshot: StateSnapshot) -> Result<(), String> {
         self.identity = snapshot.identity;
+        self.default_firewall_pending = snapshot.default_firewall_pending;
+        self.management_tls_only = snapshot.management_tls_only;
         self.interfaces = snapshot.interfaces;
         self.interface_lists = snapshot.interface_lists;
         self.interface_list_members = snapshot.interface_list_members;
@@ -4675,6 +5244,13 @@ impl SystemBackend for MockBackend {
             rule.params.remove("place-before");
         }
         self.address_lists = snapshot.address_lists;
+        // Backfill pre-created_at configs so WinBox can still show a timestamp.
+        let now = current_epoch_secs_u32();
+        for entry in &mut self.address_lists {
+            if entry.created_at == 0 {
+                entry.created_at = now;
+            }
+        }
         self.pools = snapshot.pools;
         self.dhcp_clients = snapshot.dhcp_clients;
         self.dhcp_servers = snapshot.dhcp_servers;
@@ -4710,9 +5286,15 @@ impl SystemBackend for MockBackend {
             }
             u64::from_str_radix(rest, 16).ok()
         };
+        // Built-in rows (PPP profiles, queue types) use RouterOS's reserved ids `*FFFFFFxx`.
+        // Counting them would move the counter to `*FFFFFFFF`, which WinBox reads as "no
+        // object": the first item added after boot would then never be listed.
+        const RESERVED_ID_FLOOR: u64 = 0xFFFF_0000;
         let mut max_id = self.next_id.saturating_sub(1);
         let mut scan = |id: &str| {
-            if let Some(v) = parse_hex_id(id) {
+            if let Some(v) = parse_hex_id(id)
+                && v < RESERVED_ID_FLOOR
+            {
                 max_id = max_id.max(v);
             }
         };
@@ -4852,6 +5434,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pool_inventory_counts_unique_used_free_and_conflicts() {
+        let pools = vec![IpPoolRecord {
+            id: "*1".into(),
+            name: "pool1".into(),
+            ranges: "10.0.0.10-10.0.0.19,10.0.0.15-10.0.0.20".into(),
+            next_pool: String::new(),
+            comment: String::new(),
+        }];
+        let claim = |addr: &str, svc: &str, user: &str| PoolClaim {
+            address: addr.into(),
+            service: svc.into(),
+            interface: String::new(),
+            user: user.into(),
+            mac_address: String::new(),
+        };
+        let claims = vec![
+            claim("10.0.0.10", "dhcp", "aa:bb"),
+            claim("10.0.0.11", "pppoe", "budi"),
+            claim("10.0.0.11", "hotspot", "sari"),
+            claim("10.0.0.99", "l2tp", "luar"),
+        ];
+        let inv = build_pool_inventory(&pools, &claims);
+        assert_eq!(inv.len(), 1);
+        assert_eq!(inv[0].total, 11);
+        assert_eq!(inv[0].used, 2);
+        assert_eq!(inv[0].free, 9);
+        assert_eq!(inv[0].conflicts, 1);
+        assert_eq!(inv[0].free_ranges, "10.0.0.12-10.0.0.20");
+    }
+
+    #[test]
+    fn restore_does_not_count_reserved_builtin_ids() {
+        let saved = MockBackend::new().snapshot();
+        let mut backend = MockBackend::new();
+        backend.restore(saved).expect("restore");
+        let id = backend
+            .add_address_opts(
+                "192.0.2.10/32".into(),
+                "ether1".into(),
+                None,
+                false,
+                String::new(),
+            )
+            .expect("add");
+        let n = u64::from_str_radix(id.trim_start_matches('*'), 16).expect("hex id");
+        assert!(n < 0xFFFF_0000, "first id after restore is {id}");
+    }
+
+    #[test]
     fn identity_and_interface_validation() {
         let mut backend = MockBackend::new();
         assert_eq!(backend.backend_name(), "mock");
@@ -4908,6 +5539,55 @@ mod tests {
         assert!(backend.list_routes()[0].disabled);
         backend.remove_route(&r_id).unwrap();
         assert!(backend.list_routes().is_empty());
+    }
+
+    #[test]
+    fn replace_address_lists_is_atomic_and_assigns_ids() {
+        let mut backend = MockBackend::new();
+        let keep_id = backend
+            .add_address_list("mgmt".into(), "192.0.2.0/24".into(), "manual".into())
+            .unwrap();
+        let before = backend.list_address_lists();
+
+        // Duplicate ids and empty fields are rejected with the old
+        // set untouched.
+        let dup = vec![
+            AddressListRecord {
+                id: keep_id.clone(),
+                list: "mgmt".into(),
+                address: "192.0.2.0/24".into(),
+                disabled: false,
+                comment: String::new(),
+                created_at: 0,
+            },
+            AddressListRecord {
+                id: keep_id.clone(),
+                list: "mgmt".into(),
+                address: "198.51.100.0/24".into(),
+                disabled: false,
+                comment: String::new(),
+                created_at: 0,
+            },
+        ];
+        assert!(backend.replace_address_lists(dup).is_err());
+        assert_eq!(backend.list_address_lists(), before);
+
+        // Empty ids get fresh unique ids in the same swap.
+        let mut next = before.clone();
+        next.push(AddressListRecord {
+            id: String::new(),
+            list: "AS13335".into(),
+            address: "1.1.1.0/24".into(),
+            disabled: false,
+            comment: "asn-fetch AS13335 ripestat 2027-01-02T00:00:00Z".into(),
+            created_at: 0,
+        });
+        backend.replace_address_lists(next).unwrap();
+        let after = backend.list_address_lists();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].id, keep_id);
+        assert!(!after[1].id.is_empty() && after[1].id != keep_id);
+        assert!(after[1].created_at > 0);
     }
 
     #[test]
@@ -4980,5 +5660,26 @@ mod tests {
         assert_eq!(backend.list_arp().len(), 1);
         assert_eq!(backend.list_vrfs().len(), 1);
         assert_eq!(backend.list_interface_list_members().len(), 1);
+    }
+
+    #[test]
+    fn address_list_creation_time_is_stored_backfilled_and_deserialized() {
+        let mut backend = MockBackend::new();
+        backend
+            .add_address_list("Test".into(), "192.0.2.1".into(), String::new())
+            .unwrap();
+        let entries = backend.list_address_lists();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].created_at > 0);
+
+        let mut json = serde_json::to_value(&entries[0]).unwrap();
+        json.as_object_mut().unwrap().remove("created_at");
+        let parsed: AddressListRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.created_at, 0);
+
+        let mut snap = backend.snapshot();
+        snap.address_lists[0].created_at = 0;
+        backend.restore(snap).unwrap();
+        assert!(backend.list_address_lists()[0].created_at > 0);
     }
 }

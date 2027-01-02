@@ -75,16 +75,46 @@ SOFTWARE.
 
 ---
 
-## 3. Bundled Runtime Components & Rust Crates
+## 3. Bundled Runtime Components, Rust Crates & GPL Source Offer
 
-Binary distributions (`ISO`, `.qcow2`, `.orospkg`) embed a complete
-**CycloneDX 1.5 SBOM** at `/etc/openros/sbom.json` (and publish
-`sbom-<version>.cdx.json` with each release) listing all Rust crates from
-`Cargo.lock`, bundled system daemons/libraries (Linux 7.3 LTS, BusyBox,
-`nftables`, Dropbear, OpenSSH, BIRD 3, FRR, strongSwan, `accel-ppp`, OpenVPN,
-`xl2tpd`, `pptpd`, `pppd`, `rp-pppoe`, `openssl`, `curl`, `tcpdump`,
-`iproute2`, `wireguard-tools`, `qemu-ga`, etc.), and their versions.
+The **MIT License** in [`LICENSE`](LICENSE) covers the **OpenROS-Rust** source
+code and pure-Rust binaries (`openrosd`, `openros-verify`). All workspace Rust
+crates in `Cargo.lock` use permissive licenses compatible with MIT (MIT,
+Apache-2.0, BSD-3-Clause, ISC, BSL-1.0, Unlicense, Unicode-3.0).
 
-All trademarks (`MikroTik`, `RouterOS`, `WinBox`) belong to their respective
-owners. OpenROS-Rust is an independent project and is not affiliated with
-MikroTik.
+Binary appliance distributions (`ISO`, `.qcow2`, `.orospkg`) additionally bundle
+independent third-party open-source packages and redistributable NIC firmware in
+separate rootfs/extra-package layers, each remaining governed by its own license:
+
+- **GPLv2 / GPLv2+ / GPLv3 Components**: Linux 7.3 LTS kernel (GPL-2.0-only),
+  BusyBox (GPL-2.0-only), GRUB (GPL-3.0-or-later), `nftables`, BIRD 3, FRR,
+  strongSwan, `accel-ppp`, OpenVPN, HAProxy, FreeRADIUS, `iproute2`,
+  `wireguard-tools`, `xl2tpd`, `pptpd`, `pppd`, `rp-pppoe`, `qemu-ga`, etc.
+- **Permissive Components**: Dropbear (MIT), OpenSSH (BSD), OpenSSL
+  (Apache-2.0), `curl` (MIT-like), `tcpdump` (BSD-3-Clause), etc.
+- **Redistributable NIC Firmware (`linux-firmware`)**: Chelsio, Realtek, and
+  Broadcom firmware blobs fetched verbatim from the upstream `linux-firmware`
+  repository (`https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git`)
+  and redistributed under their respective upstream firmware licenses.
+
+Every release embeds a complete **CycloneDX 1.5 SBOM** at
+`/etc/openros/sbom.json` and publishes `sbom-<version>.cdx.json` listing exact
+versions of all Rust crates and bundled components.
+
+### Corresponding Source Offer (GPLv2 §3 / GPLv3 §6)
+
+All build scripts and configurations used to assemble the appliance images are
+publicly available in this repository (`https://github.com/dionipe/OpenROS-Rust`):
+- **Linux Kernel**: Unmodified upstream tarballs from `https://cdn.kernel.org/pub/linux/kernel/v7.x/` built with `image/kernel.config` (pinned by SHA-256 in `image/build.sh`).
+- **Debian Upstream Packages**: Corresponding source packages for all bundled Debian binaries are publicly available via Debian's official source repositories (`apt source <pkg>` / `https://snapshot.debian.org/`).
+- If you require a direct archive of the corresponding source for any GPL-licensed binary distributed in an official OpenROS-Rust release, please open an issue at `https://github.com/dionipe/OpenROS-Rust/issues` and we will provide it promptly.
+
+---
+
+## 4. Trademark Notice
+
+`MikroTik`, `RouterOS`, `WinBox`, and `WebFig` are registered trademarks of
+**MikroTikls SIA**. **OpenROS-Rust** is an independent, community-driven
+open-source project and is not affiliated with, endorsed by, or sponsored by
+MikroTikls SIA. References to RouterOS, WinBox, or WebFig are strictly for
+protocol and operational compatibility (*nominative fair use*).

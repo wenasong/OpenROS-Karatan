@@ -49,6 +49,49 @@ pub fn status_summary() -> String {
     }
 }
 
+fn is_word(value: &str, punctuation: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
+}
+
+/// One `name=host:port` entry of `servers`. HAProxy also takes local socket paths as addresses;
+/// it runs as root, so those would publish root-only control sockets to the network.
+fn server_is_safe(item: &str) -> bool {
+    let (name, address) = item.split_once('=').unwrap_or(("srv", item));
+    is_word(name.trim(), "._-") && is_word(address.trim(), ".:-_[]")
+}
+
+fn field_is_safe(key: &str, value: &str) -> bool {
+    match key {
+        _ if value.is_empty() => true,
+        "name" | "default-backend" => is_word(value, "._-"),
+        "bind-address" => is_word(value, ".:-_*[]"),
+        "bind-port" => is_word(value, "-,"),
+        "timeout-connect" | "timeout-client" | "timeout-server" => is_word(value, ""),
+        "servers" => value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .all(server_is_safe),
+        _ => true,
+    }
+}
+
+fn row_is_safe(row: &BTreeMap<String, String>, keys: &[&str]) -> bool {
+    keys.iter()
+        .all(|k| row.get(*k).is_none_or(|v| field_is_safe(k, v)))
+}
+
+/// Refuse `/tool proxy-lb` values that would change the meaning of a configuration line.
+pub fn validate_fields(fields: &BTreeMap<String, String>) -> Result<(), String> {
+    match fields.iter().find(|(k, v)| !field_is_safe(k, v)) {
+        Some((k, v)) => Err(format!("invalid proxy-lb {k} '{}'", v.escape_debug())),
+        None => Ok(()),
+    }
+}
+
 /// Render `/rw/etc/haproxy/haproxy.cfg` from structured `/tool proxy-lb` tables.
 pub fn render_haproxy_cfg(
     settings: &BTreeMap<String, String>,
@@ -67,17 +110,17 @@ pub fn render_haproxy_cfg(
     let timeout_connect = settings
         .get("timeout-connect")
         .map(String::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && field_is_safe("timeout-connect", s))
         .unwrap_or("5s");
     let timeout_client = settings
         .get("timeout-client")
         .map(String::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && field_is_safe("timeout-client", s))
         .unwrap_or("30s");
     let timeout_server = settings
         .get("timeout-server")
         .map(String::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && field_is_safe("timeout-server", s))
         .unwrap_or("30s");
 
     let mut out = format!(
@@ -94,7 +137,12 @@ defaults\n\
     );
 
     for fe in frontends {
-        if fe.get("disabled").map(String::as_str) == Some("yes") {
+        if fe.get("disabled").map(String::as_str) == Some("yes")
+            || !row_is_safe(
+                fe,
+                &["name", "default-backend", "bind-address", "bind-port"],
+            )
+        {
             continue;
         }
         let name = fe.get("name").map(String::as_str).unwrap_or("frontend1");
@@ -117,6 +165,10 @@ defaults\n\
         out.push_str(&format!("frontend {name}\n"));
         out.push_str(&format!("    mode {mode}\n"));
         out.push_str(&format!("    bind {bind_addr}:{bind_port}\n"));
+        // An HTTP frontend otherwise also takes cleartext HTTP/2 (prior knowledge).
+        if mode == "http" {
+            out.push_str("    option disable-h2-upgrade\n");
+        }
         if !def_be.is_empty() {
             out.push_str(&format!("    default_backend {def_be}\n"));
         }
@@ -124,7 +176,7 @@ defaults\n\
     }
 
     for be in backends {
-        if be.get("disabled").map(String::as_str) == Some("yes") {
+        if be.get("disabled").map(String::as_str) == Some("yes") || !row_is_safe(be, &["name"]) {
             continue;
         }
         let name = be.get("name").map(String::as_str).unwrap_or("backend1");
@@ -147,7 +199,7 @@ defaults\n\
         for (i, item) in servers_raw
             .split(',')
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && server_is_safe(s))
             .enumerate()
         {
             let (sname, addr) = match item.split_once('=') {
@@ -271,6 +323,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn values_cannot_reach_local_sockets_or_add_words() {
+        let row = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        for good in [
+            row(&[(
+                "servers",
+                "web1=10.0.0.1:80, [2001:db8::1]:443,app.lan:8080",
+            )]),
+            row(&[("bind-address", "*"), ("bind-port", "80")]),
+        ] {
+            assert!(validate_fields(&good).is_ok(), "{good:?}");
+        }
+        for (key, bad) in [
+            ("servers", "/run/x.sock"),
+            ("servers", "a=unix@/run/x.sock"),
+            ("servers", "a=abns@x"),
+            ("servers", "a /run/x.sock=10.0.0.1:80"),
+            ("servers", "10.0.0.1:80,b=/run/x.sock"),
+            ("bind-address", "unix@/run/x.sock"),
+            ("name", "a b"),
+        ] {
+            assert!(validate_fields(&row(&[(key, bad)])).is_err(), "{key}={bad}");
+        }
+        let cfg = render_haproxy_cfg(
+            &BTreeMap::new(),
+            &[row(&[("name", "f"), ("bind-address", "unix@/run/x.sock")])],
+            &[row(&[
+                ("name", "b"),
+                ("servers", "10.0.0.1:80,s=/run/x.sock"),
+            ])],
+        );
+        assert!(cfg.contains("10.0.0.1:80"), "{cfg}");
+        assert!(!cfg.contains("x.sock"), "{cfg}");
+    }
+
+    #[test]
     fn renders_valid_haproxy_frontend_and_backend() {
         let mut settings = BTreeMap::new();
         settings.insert("maxconn".into(), "8192".into());
@@ -294,5 +386,22 @@ mod tests {
         assert!(cfg.contains("balance leastconn"));
         assert!(cfg.contains("server srv1 192.168.88.10:80 check"));
         assert!(cfg.contains("server srv2 192.168.88.11:80 check"));
+        assert!(cfg.contains("bind *:8080\n    option disable-h2-upgrade\n"));
+    }
+
+    #[test]
+    fn h2_upgrade_is_disabled_only_on_http_frontends() {
+        let fe = |name: &str, mode: &str| -> BTreeMap<String, String> {
+            [("name", name), ("mode", mode)]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let cfg = render_haproxy_cfg(
+            &BTreeMap::new(),
+            &[fe("web", "http"), fe("raw", "tcp")],
+            &[],
+        );
+        assert_eq!(cfg.matches("option disable-h2-upgrade").count(), 1, "{cfg}");
     }
 }

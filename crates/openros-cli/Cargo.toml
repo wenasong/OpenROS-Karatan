@@ -11,5 +11,8 @@ openros-script = { path = "../openros-script" }
 openros-sys = { path = "../openros-sys" }
 rustyline = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", default-features = false, features = ["term", "poll", "fs"] }
+
 [lints]
 workspace = true

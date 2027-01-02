@@ -9,6 +9,7 @@ aes = { workspace = true }
 cbc = { workspace = true }
 hmac = { workspace = true }
 num-bigint = { workspace = true }
+openros-backup = { path = "../openros-backup" }
 openros-auth = { path = "../openros-auth" }
 openros-cli = { path = "../openros-cli" }
 openros-daemons = { path = "../openros-daemons" }
@@ -24,6 +25,9 @@ sha1 = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+openros-engine = { path = "../openros-engine", features = ["test-paths"] }
 
 [lints]
 workspace = true

@@ -78,17 +78,17 @@ impl FastTrackTable {
         now: Instant,
     ) -> FastPathVerdict {
         if let Some(entry) = self.entries.get_mut(key) {
-            entry.packets += 1;
-            entry.bytes += pkt_len as u64;
+            entry.packets = entry.packets.saturating_add(1);
+            entry.bytes = entry.bytes.saturating_add(pkt_len as u64);
             entry.last_seen = now;
-            self.fast_packets += 1;
-            self.fast_bytes += pkt_len as u64;
+            self.fast_packets = self.fast_packets.saturating_add(1);
+            self.fast_bytes = self.fast_bytes.saturating_add(pkt_len as u64);
             FastPathVerdict::Redirect {
                 out_ifindex: entry.out_ifindex,
                 next_hop_mac: entry.next_hop_mac,
             }
         } else {
-            self.slow_packets += 1;
+            self.slow_packets = self.slow_packets.saturating_add(1);
             FastPathVerdict::SlowPath
         }
     }
@@ -131,9 +131,9 @@ pub struct TorchAggregator {
 impl TorchAggregator {
     pub fn record(&mut self, key: FlowKey, tx_bytes: u64, rx_bytes: u64) {
         let entry = self.buckets.entry(key).or_insert((0, 0, 0));
-        entry.0 += tx_bytes;
-        entry.1 += rx_bytes;
-        entry.2 += 1;
+        entry.0 = entry.0.saturating_add(tx_bytes);
+        entry.1 = entry.1.saturating_add(rx_bytes);
+        entry.2 = entry.2.saturating_add(1);
     }
 
     /// Snapshot current bitrates over `window` and reset the sampling window.
@@ -153,7 +153,7 @@ impl TorchAggregator {
                 packets: pkts,
             })
             .collect();
-        rows.sort_by_key(|a| std::cmp::Reverse(a.tx_bps + a.rx_bps));
+        rows.sort_by_key(|a| std::cmp::Reverse(a.tx_bps.saturating_add(a.rx_bps)));
         self.buckets.clear();
         rows
     }
@@ -188,6 +188,29 @@ impl TrafficMonitor {
             threshold_bps,
             trigger,
             armed: true,
+        }
+    }
+
+    /// Apply a freshly re-read `/tool traffic-monitor` config row to this running monitor.
+    /// Editing `interface`, `threshold`, or `trigger` (e.g. `/tool traffic-monitor set`) re-arms
+    /// the hysteresis state, since the old `armed` flag was computed against a threshold that no
+    /// longer applies; leaving the config unchanged tick-to-tick leaves `armed` untouched, so an
+    /// already-fired monitor still needs to drop back below threshold once before firing again.
+    pub fn update_config(
+        &mut self,
+        interface: impl Into<String>,
+        threshold_bps: u64,
+        trigger: TriggerMode,
+    ) {
+        let interface = interface.into();
+        if self.interface != interface
+            || self.threshold_bps != threshold_bps
+            || self.trigger != trigger
+        {
+            self.interface = interface;
+            self.threshold_bps = threshold_bps;
+            self.trigger = trigger;
+            self.armed = true;
         }
     }
 
@@ -265,5 +288,88 @@ mod tests {
         assert!(!mon.observe(15_000_000)); // edge-triggered, does not fire repeatedly
         assert!(!mon.observe(4_000_000)); // re-arms
         assert!(mon.observe(11_000_000)); // fires again
+    }
+
+    #[test]
+    fn traffic_monitor_update_config_picks_up_edits_instead_of_staying_stale() {
+        // `/tool traffic-monitor set` editing threshold/trigger/interface used to have no
+        // effect on an already-running monitor, since the daemon's watcher loop kept the
+        // in-memory `TrafficMonitor` object created the first time it saw this monitor's name
+        // (`monitors.entry(name).or_insert_with(...)` never re-runs the closure for an existing
+        // key) and never looked at the freshly re-read config row again.
+        let mut mon = TrafficMonitor::new("wan-high", "ether1", 10_000_000, TriggerMode::Above);
+        assert!(mon.observe(12_000_000)); // fires once, now disarmed
+
+        // Editing the threshold upward (to something the current rate no longer crosses) must
+        // actually take effect, not keep evaluating against the old 10_000_000 value.
+        mon.update_config("ether1", 20_000_000, TriggerMode::Above);
+        assert_eq!(mon.threshold_bps, 20_000_000);
+        assert!(
+            !mon.observe(12_000_000),
+            "must use the newly configured threshold"
+        );
+
+        // Changing config re-arms: a monitor that had already fired and not yet re-armed must
+        // still be able to fire again right after an edit, without first dropping below
+        // threshold -- the old "armed" state was computed for a config that no longer applies.
+        let mut mon2 = TrafficMonitor::new("wan-high", "ether1", 10_000_000, TriggerMode::Above);
+        assert!(mon2.observe(12_000_000)); // fires, disarmed
+        assert!(!mon2.observe(12_000_000)); // edge-triggered, stays disarmed
+        mon2.update_config("ether1", 10_000_000, TriggerMode::Below); // flip to Below
+        assert!(
+            mon2.observe(5_000_000),
+            "re-armed by the config change, fires under Below"
+        );
+
+        // An unchanged config (the common case -- every 2s tick re-reads the same row) must NOT
+        // reset armed state, or a monitor would never stay disarmed long enough to be edge-
+        // triggered at all.
+        let mut mon3 = TrafficMonitor::new("wan-high", "ether1", 10_000_000, TriggerMode::Above);
+        assert!(mon3.observe(12_000_000)); // fires, disarmed
+        mon3.update_config("ether1", 10_000_000, TriggerMode::Above); // identical config
+        assert!(
+            !mon3.observe(12_000_000),
+            "re-reading the same unchanged config must not spuriously re-arm"
+        );
+    }
+
+    #[test]
+    fn counters_saturate_instead_of_wrapping() {
+        let key = FlowKey {
+            src_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
+            dst_ip: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            src_port: 12345,
+            dst_port: 53,
+            proto: 17,
+        };
+        let t0 = Instant::now();
+        let mut ft = FastTrackTable::new();
+        ft.insert(key, 2, [0x02, 0, 0, 0, 0, 0x99], t0);
+        ft.fast_packets = u64::MAX;
+        ft.fast_bytes = u64::MAX - 10;
+        ft.slow_packets = u64::MAX;
+        if let Some(entry) = ft.entries.get_mut(&key) {
+            entry.packets = u64::MAX;
+            entry.bytes = u64::MAX - 10;
+        }
+        ft.process_packet(&key, 64, t0);
+        let other = FlowKey {
+            src_port: 54321,
+            ..key
+        };
+        ft.process_packet(&other, 64, t0);
+        assert_eq!(ft.fast_packets, u64::MAX);
+        assert_eq!(ft.fast_bytes, u64::MAX);
+        assert_eq!(ft.slow_packets, u64::MAX);
+        assert_eq!(ft.entries[&key].packets, u64::MAX);
+        assert_eq!(ft.entries[&key].bytes, u64::MAX);
+
+        let mut torch = TorchAggregator::default();
+        torch.record(key, u64::MAX - 10, u64::MAX - 10);
+        torch.record(key, 64, 64);
+        let rows = torch.snapshot_and_reset(Duration::from_secs(1));
+        assert_eq!(rows[0].packets, 2);
+        assert_eq!(rows[0].tx_bps, u64::MAX);
+        assert_eq!(rows[0].rx_bps, u64::MAX);
     }
 }

@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,49 +28,6 @@ pub const FREERADIUS_LOG_PATH: &str = "/run/openros-user-manager.log";
 pub const FREERADIUS_BIN: &str = "/usr/sbin/freeradius";
 pub const RADTEST_BIN: &str = "/usr/bin/radtest";
 pub const RADWHO_BIN: &str = "/usr/bin/radwho";
-const LOCAL_RADIUS_SECRET_PATH: &str = "/rw/etc/openros/.radius-local-secret";
-
-/// Return a per-device CSPRNG shared secret for internal loopback (`127.0.0.1`) RADIUS
-/// communication between `openrosd` / `accel-ppp` / Hotspot and FreeRADIUS.
-///
-/// Persisted at `/rw/etc/openros/.radius-local-secret` (`0600`) when `/rw/etc/openros` is
-/// writable; otherwise falls back to a process-scoped CSPRNG secret.
-pub fn local_radius_secret() -> String {
-    static SECRET: OnceLock<String> = OnceLock::new();
-    SECRET
-        .get_or_init(|| {
-            let secret_path = Path::new(LOCAL_RADIUS_SECRET_PATH);
-            if let Ok(existing) = fs::read_to_string(secret_path) {
-                let trimmed = existing.trim();
-                if trimmed.len() >= 32
-                    && trimmed
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                {
-                    return trimmed.to_string();
-                }
-            }
-            let mut buf = [0u8; 24];
-            openros_auth::winbox_srp::fill_random(&mut buf);
-            let mut generated = String::with_capacity(48);
-            for b in buf {
-                use std::fmt::Write;
-                let _ = write!(&mut generated, "{b:02x}");
-            }
-            if let Some(parent) = secret_path.parent()
-                && parent.is_dir()
-                && fs::write(secret_path, format!("{generated}\n")).is_ok()
-            {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(secret_path, fs::Permissions::from_mode(0o600));
-                }
-            }
-            generated
-        })
-        .clone()
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RadiusSession {
@@ -127,18 +83,135 @@ fn row_numeric_id(row: &BTreeMap<String, String>, idx: usize) -> u32 {
     (idx + 1) as u32
 }
 
+/// Where this device keeps the secret shared between its own RADIUS clients and FreeRADIUS.
+fn local_secret_path() -> std::path::PathBuf {
+    // `cfg!(test)` covers only this crate; the others enable `test-paths` for their tests.
+    if cfg!(any(test, feature = "test-paths")) {
+        std::env::temp_dir().join(format!("openros-radius-test-{}", std::process::id()))
+    } else {
+        "/rw/etc/openros/radius-local.secret".into()
+    }
+}
+
+fn load_or_create_secret(path: &Path) -> Option<String> {
+    use std::io::{Read, Write};
+    let stored = || {
+        fs::read_to_string(path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(secret) = stored() {
+        return Some(secret);
+    }
+    let mut random = [0u8; 24];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut random))
+        .ok()?;
+    let secret: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    fs::create_dir_all(path.parent()?).ok()?;
+    // Written in full under a temporary name, then linked: readers never see a partial secret,
+    // and whoever links first decides it.
+    let temporary = path.with_extension(&secret[..16]);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options.open(&temporary).and_then(|mut f| {
+        f.write_all(secret.as_bytes())?;
+        f.sync_all()
+    });
+    let linked = written.and_then(|()| fs::hard_link(&temporary, path));
+    let result = match linked {
+        Ok(()) => Some(secret),
+        // An existing file without a secret (a write cut short by power loss) is replaced.
+        Err(_) => stored().or_else(|| {
+            fs::rename(&temporary, path).ok()?;
+            stored()
+        }),
+    };
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
+/// The secret an operator set on the `/user-manager router` entry for this device, if any.
+pub fn localhost_router_secret(routers: &[BTreeMap<String, String>]) -> Option<String> {
+    routers
+        .iter()
+        .filter(|r| !parse_bool_yes(r, "disabled", false))
+        .find(|r| {
+            r.get("name").map(String::as_str) == Some("localhost")
+                || r.get("address").map(String::as_str) == Some("127.0.0.1")
+        })
+        .and_then(|r| r.get("shared-secret"))
+        .map(|s| s.replace('"', ""))
+        .filter(|s| !s.is_empty())
+}
+
+/// Secret for `127.0.0.1`: the configured one, else a random one unique to this device.
+pub fn local_radius_secret(routers: &[BTreeMap<String, String>]) -> Option<String> {
+    localhost_router_secret(routers).or_else(|| load_or_create_secret(&local_secret_path()))
+}
+
+/// Escape text so that it stays on one line and inside quotes of the given kind.
+fn radius_escape(value: &str, quote: char) -> String {
+    let mut out = String::new();
+    for c in value.chars().filter(|c| !c.is_control()) {
+        if c == '\\' || c == quote {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A quoted value for the `users` file. FreeRADIUS expands `%` inside double quotes, so a
+/// value holding one is single-quoted, which is taken literally.
+fn radius_value(value: &str) -> String {
+    let quote = if value.contains('%') { '\'' } else { '"' };
+    format!("{quote}{}{quote}", radius_escape(value, quote))
+}
+
+/// The user name as the first token of a `users` entry. `None` for names that cannot be
+/// written as one user: the catch-all entry, a file directive, or a name that would leave
+/// its token. Backslashes are not unescaped here, so they are written as they are.
+fn radius_user_token(name: &str) -> Option<String> {
+    if name == "DEFAULT"
+        || name.starts_with(['$', '\'', '`'])
+        || name.chars().any(|c| c.is_control() || c == '"')
+    {
+        return None;
+    }
+    if !name
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, ',' | '#'))
+    {
+        return Some(name.to_string());
+    }
+    (!name.ends_with('\\')).then(|| format!("\"{name}\""))
+}
+
+/// A client address for `clients.conf`: only what an IP address, prefix or host name needs.
+fn is_client_address(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '_'))
+}
+
 /// Render `/rw/etc/freeradius/clients.conf` from `user-manager/router` entries.
 pub fn render_freeradius_clients(routers: &[BTreeMap<String, String>]) -> String {
     let mut out = String::from("# Generated by OpenROS-Rust User Manager (FreeRADIUS 3.x)\n");
-    let local_sec = local_radius_secret();
     let has_localhost = routers.iter().any(|r| {
         !parse_bool_yes(r, "disabled", false)
             && (r.get("name").map(String::as_str) == Some("localhost")
                 || r.get("address").map(String::as_str) == Some("127.0.0.1"))
     });
-    if !has_localhost {
+    if !has_localhost && let Some(secret) = local_radius_secret(routers) {
         out.push_str(&format!(
-            "client localhost {{\n    ipaddr = 127.0.0.1\n    secret = \"{local_sec}\"\n    nas_type = mikrotik\n}}\n\n"
+            "client localhost {{\n    ipaddr = 127.0.0.1\n    secret = \"{secret}\"\n    nas_type = mikrotik\n}}\n\n"
         ));
     }
     for r in routers {
@@ -156,21 +229,25 @@ pub fn render_freeradius_clients(routers: &[BTreeMap<String, String>]) -> String
         let ip = r
             .get("address")
             .map(String::as_str)
-            .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("127.0.0.1");
-        let is_loopback = matches!(ip, "127.0.0.1" | "::1" | "localhost");
-        let explicit_secret = r
+        if !is_client_address(ip) {
+            continue;
+        }
+        let mut secret = r
             .get("shared-secret")
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let secret = match explicit_secret {
-            Some(s) => s.replace(['"', '\n', '\r'], ""),
-            None if is_loopback => local_sec.clone(),
-            // [HIGH-09] Fail closed: never generate a hardcoded fallback secret for remote NAS clients.
-            None => continue,
-        };
+            .map(|s| radius_escape(&s.replace('"', ""), '"'))
+            .unwrap_or_default();
+        if secret.is_empty()
+            && (cname == "localhost" || ip == "127.0.0.1")
+            && let Some(local) = local_radius_secret(routers)
+        {
+            secret = radius_escape(&local, '"');
+        }
+        // A remote router without a secret gets no client entry.
+        if secret.is_empty() {
+            continue;
+        }
         out.push_str(&format!(
             "client {cname} {{\n    ipaddr = {ip}\n    secret = \"{secret}\"\n    nas_type = mikrotik\n}}\n\n"
         ));
@@ -208,37 +285,45 @@ pub fn render_freeradius_users(
             continue;
         }
         let uname = u.get("name").map(String::as_str).unwrap_or("").trim();
+        // Control characters are dropped from the file, so such a password is empty too.
+        let password = u.get("password").map(String::as_str).unwrap_or("");
+        if !uname.is_empty() && password.chars().all(char::is_control) {
+            eprintln!(
+                "warning: user-manager user '{}' not enabled: it has no password",
+                uname.escape_debug()
+            );
+            continue;
+        }
         if uname.is_empty() {
             continue;
         }
-        let pass = u
-            .get("password")
-            .map(String::as_str)
-            .unwrap_or("")
-            .replace('"', "\\\"");
-        let shared = parse_u32_field(u, "shared-users", 1);
+        let Some(user_token) = radius_user_token(uname) else {
+            continue;
+        };
+        let pass = radius_value(u.get("password").map(String::as_str).unwrap_or(""));
+        let shared = match u.get("shared-users").map(|s| s.trim()) {
+            Some(s) if s.eq_ignore_ascii_case("unlimited") => 0,
+            _ => parse_u32_field(u, "shared-users", 1),
+        };
         let caller_id = u.get("caller-id").map(String::as_str).unwrap_or("").trim();
 
-        let mut check_items = vec![format!("Cleartext-Password := \"{pass}\"")];
+        let mut check_items = vec![format!("Cleartext-Password := {pass}")];
         if shared > 0 {
             check_items.push(format!("Simultaneous-Use := {shared}"));
         }
         if !caller_id.is_empty() {
-            check_items.push(format!(
-                "Calling-Station-Id == \"{}\"",
-                caller_id.replace('"', "")
-            ));
+            check_items.push(format!("Calling-Station-Id == {}", radius_value(caller_id)));
         }
-        out.push_str(&format!("{} {}\n", uname, check_items.join(", ")));
+        out.push_str(&format!("{user_token} {}\n", check_items.join(", ")));
 
         let mut reply_attrs: Vec<String> = Vec::new();
         if let Some(ip) = u
             .get("ip-address")
             .or_else(|| u.get("framed-ip-address"))
             .map(String::as_str)
-            .filter(|s| !s.trim().is_empty())
+            .and_then(|s| s.trim().parse::<std::net::Ipv4Addr>().ok())
         {
-            reply_attrs.push(format!("Framed-IP-Address = {}", ip.trim()));
+            reply_attrs.push(format!("Framed-IP-Address = {ip}"));
         }
         if let Some(pool) = u
             .get("ip-pool")
@@ -246,20 +331,14 @@ pub fn render_freeradius_users(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
         {
-            reply_attrs.push(format!(
-                "Framed-Pool = \"{}\"",
-                pool.trim().replace('"', "")
-            ));
+            reply_attrs.push(format!("Framed-Pool = {}", radius_value(pool.trim())));
         }
         if let Some(grp) = u
             .get("group")
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty() && *s != "default")
         {
-            reply_attrs.push(format!(
-                "Mikrotik-Group = \"{}\"",
-                grp.trim().replace('"', "")
-            ));
+            reply_attrs.push(format!("Mikrotik-Group = {}", radius_value(grp.trim())));
         }
 
         // Collect all profile names & numeric IDs attached to this user
@@ -357,16 +436,28 @@ pub fn render_freeradius_users(
                 if rx > 0 || tx > 0 {
                     reply_attrs.push(format!("Mikrotik-Rate-Limit = \"{rx}/{tx}\""));
                 }
+                // Issue #175: profile address list travels to the HotSpot
+                // server as Mikrotik-Address-List, like RouterOS.
+                if let Some(alist) = lim
+                    .get("address-list")
+                    .map(String::as_str)
+                    .filter(|v| !v.trim().is_empty())
+                    && !reply_attrs
+                        .iter()
+                        .any(|a| a.starts_with("Mikrotik-Address-List"))
+                {
+                    reply_attrs.push(format!(
+                        "Mikrotik-Address-List = {}",
+                        radius_value(alist.trim())
+                    ));
+                }
                 if let Some(lpool) = lim
                     .get("ip-pool")
                     .map(String::as_str)
                     .filter(|s| !s.trim().is_empty())
                     && !reply_attrs.iter().any(|a| a.starts_with("Framed-Pool"))
                 {
-                    reply_attrs.push(format!(
-                        "Framed-Pool = \"{}\"",
-                        lpool.trim().replace('"', "")
-                    ));
+                    reply_attrs.push(format!("Framed-Pool = {}", radius_value(lpool.trim())));
                 }
             }
         }
@@ -380,42 +471,9 @@ pub fn render_freeradius_users(
     out
 }
 
-/// [F-19] Parse RouterOS duration strings (`1h`, `30m`, `1d2h30m`, `45s`, or plain seconds).
+/// [F-19] Parse RouterOS duration strings (`1h`, `30m`, `1d2h30m`, `45s`, `01:00:00`, `1d02:00:00`, or plain seconds).
 fn parse_routeros_duration_secs(raw: &str) -> u32 {
-    let s = raw.trim();
-    if s.is_empty() {
-        return 0;
-    }
-    if let Ok(n) = s.parse::<u32>() {
-        return n;
-    }
-    let mut total = 0u32;
-    let mut cur = 0u32;
-    let mut had_digit = false;
-    for ch in s.chars() {
-        if let Some(d) = ch.to_digit(10) {
-            cur = cur.saturating_mul(10).saturating_add(d);
-            had_digit = true;
-        } else if had_digit {
-            let mult = match ch {
-                'w' | 'W' => 7 * 86400,
-                'd' | 'D' => 86400,
-                'h' | 'H' => 3600,
-                'm' | 'M' => 60,
-                's' | 'S' => 1,
-                _ => return 0,
-            };
-            total = total.saturating_add(cur.saturating_mul(mult));
-            cur = 0;
-            had_digit = false;
-        } else {
-            return 0;
-        }
-    }
-    if had_digit {
-        total = total.saturating_add(cur);
-    }
-    total
+    crate::hotspot::parse_duration_secs(raw).min(u32::MAX as u64) as u32
 }
 
 /// [F-19] Parse RouterOS rate strings (`10M`, `512k`, `1G`, or plain bps).
@@ -521,8 +579,8 @@ pub fn sync_freeradius_from_tables(
         render_freeradius_users(users, user_profiles, profile_limits, limitations, profiles);
 
     let _ = fs::create_dir_all(FREERADIUS_DIR);
-    let _ = fs::write(FREERADIUS_CLIENTS_PATH, &clients_cfg);
-    let _ = fs::write(FREERADIUS_USERS_PATH, &users_cfg);
+    let _ = crate::write_secret_file(FREERADIUS_CLIENTS_PATH, &clients_cfg);
+    let _ = crate::write_secret_file(FREERADIUS_USERS_PATH, &users_cfg);
 
     // [F-20] Honor `enabled=no` and custom `auth-port`/`acct-port` in FreeRADIUS config
     let disabled_marker = Path::new(FREERADIUS_DIR).join("disabled");
@@ -606,7 +664,13 @@ pub fn collect_status(
     let limitations = tables.get(UM_LIMITATIONS).unwrap_or(&empty);
     let profiles = tables.get(UM_PROFILES).unwrap_or(&empty);
 
-    let clients_conf = render_freeradius_clients(routers);
+    let mut clients_conf = render_freeradius_clients(routers);
+    // The generated device secret is not part of the configuration an operator can read.
+    if let Ok(generated) = fs::read_to_string(local_secret_path())
+        && !generated.trim().is_empty()
+    {
+        clients_conf = clients_conf.replace(generated.trim(), "***");
+    }
     let users_conf =
         render_freeradius_users(users, user_profiles, profile_limits, limitations, profiles);
 
@@ -677,21 +741,15 @@ pub fn test_radius_auth(
     };
     let port_num = if port == 0 { 1812 } else { port };
     let target = format!("{host}:{port_num}");
-    let is_loopback = matches!(host, "127.0.0.1" | "::1" | "localhost");
-    let sec_owned = if secret.trim().is_empty() {
-        if is_loopback {
-            local_radius_secret()
-        } else {
-            return Err(format!(
-                "shared-secret is required for remote RADIUS server '{host}'"
-            ));
-        }
-    } else {
-        secret.trim().to_string()
+    let sec = match secret.trim() {
+        // The device secret is only ever sent to this device.
+        "" if host == "127.0.0.1" => local_radius_secret(&[]).ok_or("no local RADIUS secret")?,
+        "" => return Err("secret is required".into()),
+        given => given.to_string(),
     };
 
     let out = Command::new(RADTEST_BIN)
-        .args([username.trim(), password, &target, "0", &sec_owned])
+        .args([username.trim(), password, &target, "0", &sec])
         .output()
         .map_err(|e| format!("failed to execute radtest: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -699,11 +757,11 @@ pub fn test_radius_auth(
     let combined = if !stdout.is_empty() && !stderr.is_empty() {
         format!("{stdout}\n{stderr}")
     } else if !stdout.is_empty() {
-        stdout
+        stdout.clone()
     } else {
         stderr
     };
-    if out.status.success() || combined.contains("Access-Accept") {
+    if is_radtest_accept(out.status.success(), &stdout) {
         Ok(combined)
     } else {
         Err(if combined.is_empty() {
@@ -714,9 +772,27 @@ pub fn test_radius_auth(
     }
 }
 
+/// OR-16: Strictly require exit status 0 AND an explicit `Received Access-Accept` line on stdout.
+fn is_radtest_accept(exit_success: bool, stdout: &str) -> bool {
+    exit_success
+        && stdout
+            .lines()
+            .any(|l| l.trim_start().starts_with("Received Access-Accept"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_secret_file_is_replaced() {
+        let path = local_secret_path().with_extension("empty-case");
+        fs::write(&path, "").unwrap();
+        let secret = load_or_create_secret(&path).unwrap();
+        assert_eq!(secret.len(), 48);
+        assert_eq!(load_or_create_secret(&path), Some(secret));
+        fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn renders_clients_and_users_with_both_name_and_id_profile_links() {
@@ -774,27 +850,93 @@ mod tests {
     }
 
     #[test]
-    fn radius_clients_use_csprng_local_secret_and_fail_closed_for_remote_without_secret() {
-        let local_sec = local_radius_secret();
-        assert!(local_sec.len() >= 32);
-        assert_ne!(local_sec, "openros-radius-secret");
-        assert_eq!(local_sec, local_radius_secret());
+    fn parse_routeros_duration_secs_accepts_canonical_routeros_formats() {
+        assert_eq!(parse_routeros_duration_secs("1d02:00:00"), 93_600);
+        assert_eq!(parse_routeros_duration_secs("1w2d03:04:05"), 788_645);
+        assert_eq!(parse_routeros_duration_secs("01:00:00"), 3_600);
+        assert_eq!(parse_routeros_duration_secs("1h30m"), 5_400);
+        assert_eq!(parse_routeros_duration_secs("90s"), 90);
+        assert_eq!(parse_routeros_duration_secs("bogus"), 0);
+    }
 
-        let mut remote_no_sec = BTreeMap::new();
-        remote_no_sec.insert("name".into(), "remote-empty".into());
-        remote_no_sec.insert("address".into(), "10.0.0.5".into());
-        remote_no_sec.insert("shared-secret".into(), "".into());
+    #[test]
+    fn or16_radtest_rejects_access_reject_even_if_message_mentions_access_accept() {
+        assert!(!is_radtest_accept(
+            false,
+            "rad_recv: Access-Reject packet from host 127.0.0.1 (expected Access-Accept)"
+        ));
+        assert!(!is_radtest_accept(false, "Received Access-Accept Id 1"));
+        assert!(!is_radtest_accept(true, "Received Access-Reject Id 1"));
+        assert!(is_radtest_accept(
+            true,
+            "Sent Access-Request Id 1 from 0.0.0.0:12345 to 127.0.0.1:1812\nReceived Access-Accept Id 1 from 127.0.0.1:1812"
+        ));
+    }
+    #[test]
+    fn shared_users_unlimited_omits_simultaneous_use() {
+        let mut u = BTreeMap::new();
+        u.insert("name".into(), "carol".into());
+        u.insert("password".into(), "secret".into());
+        u.insert("shared-users".into(), "unlimited".into());
+        let cfg = render_freeradius_users(&[u], &[], &[], &[], &[]);
+        assert!(
+            !cfg.contains("Simultaneous-Use"),
+            "unlimited shared-users rendered a session cap: {cfg}"
+        );
+    }
 
-        let mut remote_ok = BTreeMap::new();
-        remote_ok.insert("name".into(), "remote-ok".into());
-        remote_ok.insert("address".into(), "10.0.0.6".into());
-        remote_ok.insert("shared-secret".into(), "strong-nas-key".into());
+    #[test]
+    fn values_cannot_add_lines_or_entries_to_freeradius_files() {
+        let row = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let users = [
+            row(&[("name", "DEFAULT"), ("password", "x")]),
+            row(&[("name", "$INCLUDE"), ("password", "x")]),
+            row(&[
+                ("name", "eve"),
+                ("password", "a\\\nDEFAULT Auth-Type := Accept"),
+                ("ip-address", "10.0.0.9\nDEFAULT Auth-Type := Accept"),
+            ]),
+        ];
+        let out = render_freeradius_users(&users, &[], &[], &[], &[]);
+        let entries: Vec<&str> = out.lines().skip(1).filter(|l| !l.is_empty()).collect();
+        assert_eq!(entries.len(), 1, "{out}");
+        assert!(
+            entries[0].starts_with("eve Cleartext-Password := "),
+            "{out}"
+        );
+        assert!(
+            entries[0].contains(r#""a\\DEFAULT Auth-Type := Accept""#),
+            "{out}"
+        );
+        let broken = [row(&[("name", "x\nDEFAULT"), ("password", "x")])];
+        let none = render_freeradius_users(&broken, &[], &[], &[], &[]);
+        assert_eq!(none.lines().count(), 1, "{none}");
+        let literal = [row(&[("name", "dom\\bob"), ("password", "100%'s")])];
+        let text = render_freeradius_users(&literal, &[], &[], &[], &[]);
+        assert!(
+            text.contains("dom\\bob Cleartext-Password := '100%\\'s'"),
+            "{text}"
+        );
+        assert!(entries[0].contains("\"a\\\\DEFAULT Auth-Type := Accept\""));
 
-        let rendered = render_freeradius_clients(&[remote_no_sec, remote_ok]);
-        assert!(!rendered.contains("openros-radius-secret"));
-        assert!(rendered.contains(&format!("secret = \"{local_sec}\"")));
-        assert!(!rendered.contains("remote-empty"));
-        assert!(rendered.contains("client remote-ok"));
-        assert!(rendered.contains("secret = \"strong-nas-key\""));
+        let routers = [
+            row(&[("name", "bad"), ("address", "10.0.0.1\n}\n$INCLUDE /x")]),
+            row(&[
+                ("name", "ok"),
+                ("address", "10.0.0.2/32"),
+                ("shared-secret", "s\\"),
+            ]),
+        ];
+        let clients = render_freeradius_clients(&routers);
+        assert!(
+            !clients.contains("$INCLUDE") && !clients.contains("client bad"),
+            "{clients}"
+        );
+        assert!(clients.contains("secret = \"s\\\\\""), "{clients}");
     }
 }

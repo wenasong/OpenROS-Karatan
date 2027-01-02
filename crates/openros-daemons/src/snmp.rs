@@ -40,6 +40,17 @@ pub struct SnmpIfaceEntry {
     pub rx_multicast: u64,
 }
 
+impl SnmpIfaceEntry {
+    /// Received packets that were not multicast. Linux's `rx_packets`
+    /// counts every received packet and `multicast` is the multicast
+    /// subset of it, so the unicast counters must subtract that subset
+    /// instead of reporting the total (which double-counts multicast
+    /// next to `ifHCInMulticastPkts`).
+    fn rx_unicast_packets(&self) -> u64 {
+        self.rx_packets.saturating_sub(self.rx_multicast)
+    }
+}
+
 impl Default for SnmpIfaceEntry {
     fn default() -> Self {
         Self {
@@ -847,11 +858,11 @@ fn build_mib(state: &SnmpState) -> BTreeMap<Vec<u32>, SnmpVal> {
         );
         mib.insert(
             vec![1, 3, 6, 1, 2, 1, 2, 2, 1, 11, i],
-            SnmpVal::Counter32((iface.rx_packets & 0xFFFF_FFFF) as u32),
+            SnmpVal::Counter32((iface.rx_unicast_packets() & 0xFFFF_FFFF) as u32),
         );
         mib.insert(
             vec![1, 3, 6, 1, 2, 1, 2, 2, 1, 12, i],
-            SnmpVal::Counter32(0),
+            SnmpVal::Counter32((iface.rx_multicast & 0xFFFF_FFFF) as u32),
         );
         mib.insert(
             vec![1, 3, 6, 1, 2, 1, 2, 2, 1, 13, i],
@@ -1085,7 +1096,7 @@ fn build_mib(state: &SnmpState) -> BTreeMap<Vec<u32>, SnmpVal> {
         );
         mib.insert(
             vec![1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 7, i],
-            SnmpVal::Counter64(iface.rx_packets),
+            SnmpVal::Counter64(iface.rx_unicast_packets()),
         );
         mib.insert(
             vec![1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 8, i],
@@ -2163,6 +2174,41 @@ mod tests {
         assert!(
             seen >= 30,
             "expected full MIB walk to expose >= 30 OIDs, got {seen}"
+        );
+    }
+
+    #[test]
+    fn rx_multicast_is_not_counted_as_unicast() {
+        let mut st = SnmpState {
+            enabled: true,
+            ..Default::default()
+        };
+        st.ifaces.push(SnmpIfaceEntry {
+            index: 2,
+            name: "ether1".into(),
+            kind: "ether".into(),
+            rx_packets: 1_000,
+            rx_multicast: 250,
+            ..Default::default()
+        });
+        let mib = build_mib(&st);
+        // ifInUcastPkts / ifInNUcastPkts
+        assert_eq!(
+            mib.get(&vec![1, 3, 6, 1, 2, 1, 2, 2, 1, 11, 2]),
+            Some(&SnmpVal::Counter32(750))
+        );
+        assert_eq!(
+            mib.get(&vec![1, 3, 6, 1, 2, 1, 2, 2, 1, 12, 2]),
+            Some(&SnmpVal::Counter32(250))
+        );
+        // ifHCInUcastPkts / ifHCInMulticastPkts
+        assert_eq!(
+            mib.get(&vec![1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 7, 2]),
+            Some(&SnmpVal::Counter64(750))
+        );
+        assert_eq!(
+            mib.get(&vec![1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 8, 2]),
+            Some(&SnmpVal::Counter64(250))
         );
     }
 }

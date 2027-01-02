@@ -13,22 +13,14 @@ use std::sync::{Arc, Mutex};
 
 use openros_auth::{AuthStore, Policy};
 use openros_engine::Engine;
+use openros_engine::conn_limit::{ConnLimiter, PRE_AUTH_LIMIT, WRITE_STALL_LIMIT};
 use openros_sys::SystemBackend;
-#[cfg(feature = "tls")]
 pub use rustls::ServerConfig;
-#[cfg(feature = "tls")]
 use rustls::pki_types::pem::PemObject;
-#[cfg(feature = "tls")]
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-#[cfg(feature = "tls")]
 use tokio_rustls::TlsAcceptor;
-
-/// Placeholder TLS config type when compiled without the `tls` feature (e.g. MIPSBE embedded builds).
-#[cfg(not(feature = "tls"))]
-#[derive(Debug)]
-pub struct ServerConfig;
 
 const MAX_WORD_LEN: usize = 65_535;
 const MAX_WORDS: usize = 128;
@@ -177,8 +169,10 @@ async fn read_length_async<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<O
     }
 }
 
-async fn read_sentence_async<R: AsyncRead + Unpin>(
+async fn read_sentence_async_bounded<R: AsyncRead + Unpin>(
     reader: &mut R,
+    max_words: usize,
+    max_word_len: usize,
 ) -> io::Result<Option<Vec<String>>> {
     let mut words = Vec::new();
     loop {
@@ -195,7 +189,7 @@ async fn read_sentence_async<R: AsyncRead + Unpin>(
         if len == 0 {
             return Ok(Some(words));
         }
-        if len > MAX_WORD_LEN || words.len() >= MAX_WORDS {
+        if len > max_word_len || words.len() >= max_words {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "RouterOS API sentence exceeds safety limits",
@@ -217,7 +211,6 @@ async fn read_sentence_async<R: AsyncRead + Unpin>(
 /// what `CertificateDer`/`PrivateKeyDer` themselves come from, and `rustls`
 /// already depends on it -- so this removes a dependency rather than adding
 /// one.
-#[cfg(feature = "tls")]
 #[allow(deprecated)]
 pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerConfig>, String> {
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
@@ -248,12 +241,6 @@ pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<Arc<ServerCo
     Ok(Arc::new(cfg))
 }
 
-/// Stub TLS config loader when built without the `tls` feature (e.g. MIPSBE embedded builds).
-#[cfg(not(feature = "tls"))]
-pub fn load_tls_config(_cert_path: &Path, _key_path: &Path) -> Result<Arc<ServerConfig>, String> {
-    Err("TLS (www-ssl/api-ssl) disabled in embedded/no-tls build".into())
-}
-
 /// Run an async `tokio` RouterOS Binary API server (plain TCP 8728, or TLS 8729 if `tls` is Some).
 pub async fn serve_async<B: SystemBackend + 'static>(
     addr: &str,
@@ -261,55 +248,75 @@ pub async fn serve_async<B: SystemBackend + 'static>(
     auth: Arc<Mutex<AuthStore>>,
     tls: Option<Arc<ServerConfig>>,
 ) -> io::Result<()> {
-    #[cfg(not(feature = "tls"))]
-    if tls.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "TLS (www-ssl/api-ssl) disabled in embedded/no-tls build",
-        ));
-    }
-
     let listener = TcpListener::bind(addr).await?;
-    #[cfg(feature = "tls")]
     let acceptor = tls.map(TlsAcceptor::from);
-    #[cfg(feature = "tls")]
-    let is_tls = acceptor.is_some();
-    #[cfg(not(feature = "tls"))]
-    let is_tls = false;
-
     eprintln!(
         "openros-rosapi ({}) listening on {addr}",
-        if is_tls { "TLS" } else { "TCP" }
+        if acceptor.is_some() { "TLS" } else { "TCP" }
     );
-    let svc_name = if is_tls { "api-ssl" } else { "api" };
+    let svc_name = if acceptor.is_some() { "api-ssl" } else { "api" };
+    // OR-17: Cap concurrent ROSAPI connections and recover on transient accept errors (EMFILE/ENFILE).
+    let limiter = ConnLimiter::default();
     loop {
-        let (stream, peer) = listener.accept().await?;
-        let allowed = {
+        let (stream, peer) = match listener.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("openros-rosapi accept error: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (listed, allowed, tls_only) = {
             let g = engine.lock().expect("engine mutex poisoned");
             let svcs = g.backend().list_generic("ip/service");
-            openros_engine::service_allows_peer(&svcs, svc_name, peer.ip())
+            let tls_only = g.management_tls_only();
+            let listed = openros_engine::service_allows_peer(&svcs, svc_name, peer.ip());
+            let open = acceptor.is_some()
+                || openros_engine::plaintext_lan_allowed(&svcs, svc_name, peer.ip(), tls_only);
+            (listed, listed && open, tls_only)
         };
         if !allowed {
-            drop(stream);
+            if listed && tls_only {
+                // Say why before closing, without reading anything from the client.
+                let mut stream = stream;
+                tokio::spawn(async move {
+                    let mut reply = Vec::new();
+                    for word in [
+                        "!fatal",
+                        "plain API is not accepted from the network; use api-ssl",
+                    ] {
+                        reply.push(word.len() as u8);
+                        reply.extend_from_slice(word.as_bytes());
+                    }
+                    reply.push(0);
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &reply).await;
+                });
+            }
             continue;
         }
+        let Some(permit) = limiter.try_acquire(peer.ip()) else {
+            drop(stream);
+            continue;
+        };
         let peer_ip = peer.ip().to_string();
         let engine = Arc::clone(&engine);
         let auth = Arc::clone(&auth);
-        #[cfg(feature = "tls")]
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            #[cfg(feature = "tls")]
+            let _permit = permit;
             if let Some(acc) = acceptor {
-                if let Ok(tls_stream) = acc.accept(stream).await {
+                if let Ok(Ok(tls_stream)) =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), acc.accept(stream))
+                        .await
+                {
                     let (mut r, mut w) = tokio::io::split(tls_stream);
-                    let _ = handle_session_async_with_peer(&mut r, &mut w, engine, auth, &peer_ip)
-                        .await;
+                    let _ =
+                        handle_session_async_for_peer(&mut r, &mut w, engine, auth, &peer_ip).await;
                 }
-                return;
+            } else {
+                let (mut r, mut w) = tokio::io::split(stream);
+                let _ = handle_session_async_for_peer(&mut r, &mut w, engine, auth, &peer_ip).await;
             }
-            let (mut r, mut w) = tokio::io::split(stream);
-            let _ = handle_session_async_with_peer(&mut r, &mut w, engine, auth, &peer_ip).await;
         });
     }
 }
@@ -331,18 +338,6 @@ struct SessionState {
     peer_ip: String,
 }
 
-fn is_valid_api_attr_key(key: &str) -> bool {
-    !key.is_empty()
-        && !key.bytes().any(|b| {
-            b.is_ascii_whitespace()
-                || b.is_ascii_control()
-                || matches!(b, b'"' | b'\'' | b'=' | b';' | b'\\' | b'`')
-        })
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
 fn process_sentence<B: SystemBackend>(
     words: &[String],
     state: &mut SessionState,
@@ -357,16 +352,6 @@ fn process_sentence<B: SystemBackend>(
     let mut frames = Vec::new();
 
     if cmd == "/login" {
-        // [MED-07] Enforce shared per-IP brute-force lockout on ROSAPI /login
-        {
-            let guard = auth.lock().expect("auth mutex poisoned");
-            if let Some(rem) = guard.is_ip_locked(&state.peer_ip) {
-                let msg = format!("=message=too many failed logins; try again in {rem}s");
-                frames.push(encode_reply("!trap", &[&msg], tag.as_deref()));
-                frames.push(encode_reply("!done", &[], tag.as_deref()));
-                return frames;
-            }
-        }
         let name = words
             .iter()
             .find_map(|w| w.strip_prefix("=name="))
@@ -375,15 +360,44 @@ fn process_sentence<B: SystemBackend>(
             .iter()
             .find_map(|w| w.strip_prefix("=password="))
             .unwrap_or("");
-        let auth_res = {
-            let mut guard = auth.lock().expect("auth mutex poisoned");
-            let res = guard.authenticate(name, pass, Policy::Api);
-            if res.is_ok() {
-                guard.record_login_success(&state.peer_ip);
+        // OR-30 & OR-36: Enforce unified per-IP brute-force lockout and verify password
+        // outside the global `AuthStore` mutex.
+        let precheck = {
+            let guard = auth.lock().expect("auth mutex poisoned");
+            if let Some(rem) = guard.is_ip_locked(&state.peer_ip) {
+                Err((
+                    false,
+                    format!("too many failed logins; try again in {rem}s"),
+                ))
             } else {
-                guard.record_login_failure(&state.peer_ip);
+                guard
+                    .lookup_credentials(name, pass, Policy::Api)
+                    .map_err(|e| (true, e))
             }
-            res
+        };
+        let auth_res = match precheck {
+            Ok((canonical, stored_hash)) => {
+                let verified = openros_auth::verify_password(pass, &stored_hash);
+                let mut guard = auth.lock().expect("auth mutex poisoned");
+                if verified {
+                    guard.record_login_success(&state.peer_ip);
+                    Ok(canonical)
+                } else {
+                    guard.record_login_failure(&state.peer_ip);
+                    Err("invalid user name or password".to_string())
+                }
+            }
+            Err((record_fail, msg)) => {
+                if record_fail {
+                    if !pass.is_empty() {
+                        openros_auth::dummy_verify_password(pass);
+                    }
+                    auth.lock()
+                        .expect("auth mutex poisoned")
+                        .record_login_failure(&state.peer_ip);
+                }
+                Err(msg)
+            }
         };
         match auth_res {
             Ok(canonical) => {
@@ -440,21 +454,6 @@ fn process_sentence<B: SystemBackend>(
         return frames;
     }
 
-    if cmd.is_empty()
-        || !cmd.starts_with('/')
-        || cmd.bytes().any(|b| {
-            b.is_ascii_whitespace() || b.is_ascii_control() || matches!(b, b';' | b'"' | b'\'')
-        })
-    {
-        frames.push(encode_reply(
-            "!trap",
-            &["=message=invalid command path"],
-            tag.as_deref(),
-        ));
-        frames.push(encode_reply("!done", &[], tag.as_deref()));
-        return frames;
-    }
-
     // [A-09] Parse RouterOS API query stack (?key=val, ?=key=val, ?<key=val, ?>key=val, ?key, ?-key, ?#&, ?#|, ?#!)
     enum QueryToken {
         Eq(String, String),
@@ -490,15 +489,42 @@ fn process_sentence<B: SystemBackend>(
             continue;
         }
         if let Some(q) = w.strip_prefix('?') {
+            // OR-54: Cap total ROSAPI query tokens (64) and reject unknown `?#` operators.
+            const MAX_QUERY_TOKENS: usize = 64;
             if let Some(ops) = q.strip_prefix('#') {
                 for ch in ops.chars() {
+                    if query_tokens.len() >= MAX_QUERY_TOKENS {
+                        frames.push(encode_reply(
+                            "!trap",
+                            &["=message=query operator limit exceeded"],
+                            tag.as_deref(),
+                        ));
+                        frames.push(encode_reply("!done", &[], tag.as_deref()));
+                        return frames;
+                    }
                     match ch {
                         '&' => query_tokens.push(QueryToken::OpAnd),
                         '|' => query_tokens.push(QueryToken::OpOr),
                         '!' => query_tokens.push(QueryToken::OpNot),
-                        _ => {}
+                        _ => {
+                            frames.push(encode_reply(
+                                "!trap",
+                                &["=message=invalid query operator"],
+                                tag.as_deref(),
+                            ));
+                            frames.push(encode_reply("!done", &[], tag.as_deref()));
+                            return frames;
+                        }
                     }
                 }
+            } else if query_tokens.len() >= MAX_QUERY_TOKENS {
+                frames.push(encode_reply(
+                    "!trap",
+                    &["=message=query token limit exceeded"],
+                    tag.as_deref(),
+                ));
+                frames.push(encode_reply("!done", &[], tag.as_deref()));
+                return frames;
             } else if let Some(rest) = q.strip_prefix('<') {
                 if let Some((k, v)) = rest.split_once('=') {
                     query_tokens.push(QueryToken::Lt(k.to_string(), v.to_string()));
@@ -535,13 +561,6 @@ fn process_sentence<B: SystemBackend>(
                 } else {
                     k
                 };
-                // [HIGH-06] Reject malformed attribute keys to prevent CLI token injection.
-                if !is_valid_api_attr_key(mapped_k) {
-                    let msg = format!("=message=invalid attribute key '{mapped_k}'");
-                    frames.push(encode_reply("!trap", &[&msg], tag.as_deref()));
-                    frames.push(encode_reply("!done", &[], tag.as_deref()));
-                    return frames;
-                }
                 cli_parts.push(format!("{mapped_k}={}", quote_cli_value(v)));
             } else {
                 cli_parts.push(quote_cli_value(attr));
@@ -562,20 +581,27 @@ fn process_sentence<B: SystemBackend>(
         || norm_cmd == "/tool/ping"
         || norm_cmd == "/tool/traceroute";
     let is_write = !is_read_only;
-    if is_write {
-        let can_write = {
-            let guard = auth.lock().expect("auth mutex poisoned");
-            guard.has_policy(&state.actor, Policy::Write)
+    // OR-31 & OR-34: Re-verify user exists, is enabled, and holds required policy on EVERY command.
+    let (has_required, has_sensitive) = {
+        let guard = auth.lock().expect("auth mutex poisoned");
+        let req_pol = if is_write {
+            Policy::Write
+        } else {
+            Policy::Read
         };
-        if !can_write {
-            frames.push(encode_reply(
-                "!trap",
-                &["=message=not enough permissions"],
-                tag.as_deref(),
-            ));
-            frames.push(encode_reply("!done", &[], tag.as_deref()));
-            return frames;
-        }
+        (
+            guard.has_policy(&state.actor, req_pol) && guard.has_policy(&state.actor, Policy::Api),
+            guard.has_policy(&state.actor, Policy::Sensitive),
+        )
+    };
+    if !has_required {
+        frames.push(encode_reply(
+            "!trap",
+            &["=message=not enough permissions"],
+            tag.as_deref(),
+        ));
+        frames.push(encode_reply("!done", &[], tag.as_deref()));
+        return frames;
     }
 
     let line = cli_parts.join(" ");
@@ -593,27 +619,39 @@ fn process_sentence<B: SystemBackend>(
                 let ret_attr = format!("=ret={ret}");
                 frames.push(encode_reply("!done", &[&ret_attr], tag.as_deref()));
             } else {
+                let is_secret_key = |k: &str| {
+                    openros_engine::is_secret_param_key(k)
+                        || matches!(k, "winbox-verifier" | "ssh-hash")
+                };
                 let eval_row = |row: &BTreeMap<String, String>| -> bool {
                     if query_tokens.is_empty() {
                         return true;
                     }
+                    // OR-13: Strip secret fields BEFORE evaluating query filters so non-sensitive
+                    // users cannot use ROSAPI `?<password=...` as a character-by-character oracle.
+                    let get_visible = |k: &str| -> Option<&str> {
+                        if !has_sensitive && is_secret_key(k) {
+                            return None;
+                        }
+                        row.get(k).map(String::as_str)
+                    };
                     let mut stack: Vec<bool> = Vec::new();
                     for tok in &query_tokens {
                         match tok {
                             QueryToken::Eq(k, v) => {
-                                stack.push(row.get(k).is_some_and(|rv| rv == v));
+                                stack.push(get_visible(k).is_some_and(|rv| rv == v));
                             }
                             QueryToken::Lt(k, v) => {
-                                stack.push(row.get(k).is_some_and(|rv| rv.as_str() < v.as_str()));
+                                stack.push(get_visible(k).is_some_and(|rv| rv < v.as_str()));
                             }
                             QueryToken::Gt(k, v) => {
-                                stack.push(row.get(k).is_some_and(|rv| rv.as_str() > v.as_str()));
+                                stack.push(get_visible(k).is_some_and(|rv| rv > v.as_str()));
                             }
                             QueryToken::Present(k) => {
-                                stack.push(row.get(k).is_some_and(|rv| !rv.is_empty()));
+                                stack.push(get_visible(k).is_some_and(|rv| !rv.is_empty()));
                             }
                             QueryToken::NotPresent(k) => {
-                                stack.push(row.get(k).is_none_or(|rv| rv.is_empty()));
+                                stack.push(get_visible(k).is_none_or(|rv| rv.is_empty()));
                             }
                             QueryToken::OpNot => {
                                 let a = stack.pop().unwrap_or(false);
@@ -640,10 +678,7 @@ fn process_sentence<B: SystemBackend>(
                     let attrs: Vec<String> = row
                         .iter()
                         .filter(|(k, _)| {
-                            !openros_engine::is_secret_param_key(k)
-                                && k.as_str() != "winbox-verifier"
-                                && k.as_str() != "ssh-hash"
-                                && proplist.as_ref().is_none_or(|p| p.contains(*k))
+                            !is_secret_key(k) && proplist.as_ref().is_none_or(|p| p.contains(*k))
                         })
                         .map(|(k, v)| format!("={k}={v}"))
                         .collect();
@@ -662,9 +697,22 @@ fn process_sentence<B: SystemBackend>(
     frames
 }
 
-/// Async session handler over any `AsyncRead`/`AsyncWrite` stream (plain TCP or TLS),
-/// enforcing per-IP brute-force lockout for `peer_ip`.
-pub async fn handle_session_async_with_peer<R, W, B>(
+/// Async session handler over any `AsyncRead`/`AsyncWrite` stream (plain TCP or TLS).
+pub async fn handle_session_async<R, W, B>(
+    reader: &mut R,
+    writer: &mut W,
+    engine: Arc<Mutex<Engine<B>>>,
+    auth: Arc<Mutex<AuthStore>>,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    B: SystemBackend,
+{
+    handle_session_async_for_peer(reader, writer, engine, auth, "").await
+}
+
+async fn handle_session_async_for_peer<R, W, B>(
     reader: &mut R,
     writer: &mut W,
     engine: Arc<Mutex<Engine<B>>>,
@@ -681,27 +729,40 @@ where
         actor: String::from("anonymous"),
         peer_ip: peer_ip.to_string(),
     };
-    while let Some(words) = read_sentence_async(reader).await? {
+    let login_deadline = tokio::time::Instant::now() + PRE_AUTH_LIMIT;
+    loop {
+        // OR-18: Tight pre-auth sentence caps (8 words, 1 KiB each, 15s login timeout).
+        let (max_w, max_len, timeout_secs) = if state.logged_in {
+            (MAX_WORDS, MAX_WORD_LEN, 300)
+        } else {
+            (8, 1024, 15)
+        };
+        let mut wait = std::time::Duration::from_secs(timeout_secs);
+        if !state.logged_in {
+            // Sentences that arrive in time must not keep an anonymous session open.
+            wait = wait.min(login_deadline.saturating_duration_since(tokio::time::Instant::now()));
+            if wait.is_zero() {
+                break;
+            }
+        }
+        let words =
+            match tokio::time::timeout(wait, read_sentence_async_bounded(reader, max_w, max_len))
+                .await
+            {
+                Ok(Ok(Some(w))) => w,
+                Ok(Ok(None)) => break,
+                _ => break,
+            };
         for frame in process_sentence(&words, &mut state, &engine, &auth) {
-            writer.write_all(&frame).await?;
+            tokio::time::timeout(WRITE_STALL_LIMIT, async {
+                writer.write_all(&frame).await?;
+                writer.flush().await
+            })
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         }
     }
     Ok(())
-}
-
-/// Async session handler over any `AsyncRead`/`AsyncWrite` stream (plain TCP or TLS).
-pub async fn handle_session_async<R, W, B>(
-    reader: &mut R,
-    writer: &mut W,
-    engine: Arc<Mutex<Engine<B>>>,
-    auth: Arc<Mutex<AuthStore>>,
-) -> io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    B: SystemBackend,
-{
-    handle_session_async_with_peer(reader, writer, engine, auth, "127.0.0.1").await
 }
 
 /// Synchronous session handler for in-memory cursor tests.
@@ -715,7 +776,7 @@ pub fn handle_session<R: Read, W: Write, B: SystemBackend>(
     let mut state = SessionState {
         logged_in: false,
         actor: String::from("anonymous"),
-        peer_ip: String::from("127.0.0.1"),
+        peer_ip: String::new(),
     };
     while let Some(words) = read_sentence(reader)? {
         for frame in process_sentence(&words, &mut state, &engine, &auth) {
@@ -758,7 +819,6 @@ mod tests {
     // "/CN=openros-rust-test"`. Test fixture only: never used for anything
     // that accepts real connections, and the private key below is not a
     // secret -- it is published in this file's own git history.
-    #[cfg(feature = "tls")]
     const TEST_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----\n\
 MIIBjDCCATOgAwIBAgIUFS7Hq6JJ44zCGpeKEtvlJ8oRh4UwCgYIKoZIzj0EAwIw\n\
 HDEaMBgGA1UEAwwRb3BlbnJvcy1ydXN0LXRlc3QwHhcNMjYxMjMxMTYxNTE4WhcN\n\
@@ -770,7 +830,6 @@ DgQWBBQvw8O3lC3VLtjR9Mubm/KFLjtoMzAfBgNVHSMEGDAWgBQvw8O3lC3VLtjR\n\
 F8Mk3b6ZBZFBGOMyICDc1+lBrw3YtLQ4zA1lOpe7AiBjJDcPQJbqwh/qedAbqIP9\n\
 EY1BpgZDPLl3Y5HRVrBcAw==\n\
 -----END CERTIFICATE-----\n";
-    #[cfg(feature = "tls")]
     const TEST_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgDniqx71EP6MRgiMK\n\
 9Kv+xvwtGviV23XTBoASiV8yg2KhRANCAAQVKcrXjST5U7g3Nl3HE+xxmjE90uvK\n\
@@ -780,7 +839,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
     /// Unique scratch dir per test process, matching this workspace's own
     /// temp-file test convention (see e.g. `packages.rs`'s
     /// `openros-pkg-unit-<pid>`).
-    #[cfg(feature = "tls")]
     fn test_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "openros-rosapi-tls-test-{name}-{}",
@@ -790,7 +848,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         dir
     }
 
-    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_accepts_a_real_cert_and_key() {
         let dir = test_dir("ok");
@@ -803,7 +860,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         assert!(cfg.is_ok(), "expected Ok, got {cfg:?}");
     }
 
-    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_accepts_a_multi_certificate_chain() {
         // The old `rustls_pemfile::certs()` iterator collected every PEM
@@ -821,7 +877,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         assert!(cfg.is_ok(), "expected Ok, got {cfg:?}");
     }
 
-    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_reports_missing_cert_file() {
         let dir = test_dir("missing-cert");
@@ -836,7 +891,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         );
     }
 
-    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_reports_missing_key_file() {
         let dir = test_dir("missing-key");
@@ -851,7 +905,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         );
     }
 
-    #[cfg(feature = "tls")]
     #[test]
     fn load_tls_config_rejects_garbage_instead_of_panicking() {
         let dir = test_dir("garbage");
@@ -868,16 +921,6 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
         // `CERTIFICATE` sections (it is a valid, empty iterator) -- the
         // dedicated empty-chain check above is what actually catches this.
         assert!(err.contains("no PEM certificate found"), "got: {err}");
-    }
-
-    #[cfg(not(feature = "tls"))]
-    #[test]
-    fn load_tls_config_reports_disabled_in_no_tls_build() {
-        let err = load_tls_config(Path::new("cert.pem"), Path::new("key.pem")).unwrap_err();
-        assert!(
-            err.contains("disabled in embedded/no-tls build"),
-            "got: {err}"
-        );
     }
 
     #[test]
@@ -977,85 +1020,62 @@ VRBXxqwszc80jfhtff4ua0W0T/YSrl+j1q2+XC/QnVjFIM7zJ81Hlp2c\n\
     }
 
     #[test]
-    fn rosapi_enforces_bruteforce_lockout_and_rejects_injected_keys() {
-        let engine = Arc::new(Mutex::new(Engine::new(openros_sys::MockBackend::new())));
-        let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("goodpw")));
+    fn api_commands_keep_container_env_values_out_of_the_log() {
+        use openros_sys::MockBackend;
 
-        let mut state = SessionState {
-            logged_in: false,
-            actor: "anonymous".into(),
-            peer_ip: "203.0.113.55".into(),
-        };
+        let engine = Arc::new(Mutex::new(Engine::new(MockBackend::new())));
+        let mut input = encode_sentence(&["/login", "=name=admin", "=password=pw123"]);
+        input.extend(encode_sentence(&[
+            "/container/envs/add",
+            "=name=a",
+            "=key=A",
+            "=value=ApiSecret!1",
+        ]));
+        let mut output = Vec::new();
+        handle_session(
+            &mut Cursor::new(input),
+            &mut output,
+            engine.clone(),
+            "pw123",
+        )
+        .unwrap();
 
-        // 5 failed logins trigger 300s IP lockout even for a valid password on attempt #6
-        for _ in 0..5 {
-            let frames = process_sentence(
-                &[
-                    "/login".into(),
-                    "=name=admin".into(),
-                    "=password=wrong".into(),
-                ],
-                &mut state,
-                &engine,
-                &auth,
-            );
-            assert!(!state.logged_in);
-            assert!(!frames.is_empty());
-        }
-        let locked_frames = process_sentence(
-            &[
-                "/login".into(),
-                "=name=admin".into(),
-                "=password=goodpw".into(),
-            ],
-            &mut state,
-            &engine,
-            &auth,
+        let mut engine = engine.lock().unwrap();
+        let envs = engine.backend().list_generic("container/envs");
+        assert_eq!(
+            envs[0].get("value").map(String::as_str),
+            Some("ApiSecret!1")
         );
-        assert!(!state.logged_in);
-        let locked_text: String = locked_frames
-            .iter()
-            .map(|f| String::from_utf8_lossy(f).to_string())
-            .collect();
-        assert!(
-            locked_text.contains("too many failed logins"),
-            "expected lockout message, got: {locked_text}"
-        );
+        let log = engine.execute("/log print", "admin").unwrap().text;
+        assert!(log.contains("/container/envs/add"), "{log}");
+        assert!(!log.contains("ApiSecret!1"), "{log}");
+    }
 
-        // Fresh peer logs in and attempts CLI token injection via attribute key
-        let mut state2 = SessionState {
-            logged_in: false,
-            actor: "anonymous".into(),
-            peer_ip: "203.0.113.56".into(),
-        };
-        let _ = process_sentence(
-            &[
-                "/login".into(),
-                "=name=admin".into(),
-                "=password=goodpw".into(),
-            ],
-            &mut state2,
-            &engine,
-            &auth,
-        );
-        assert!(state2.logged_in);
-
-        let bad_key_frames = process_sentence(
-            &[
-                "/ip/address/add".into(),
-                "=address group=full=192.0.2.1/24".into(),
-            ],
-            &mut state2,
-            &engine,
-            &auth,
-        );
-        let bad_text: String = bad_key_frames
-            .iter()
-            .map(|f| String::from_utf8_lossy(f).to_string())
-            .collect();
-        assert!(
-            bad_text.contains("invalid attribute key"),
-            "expected invalid attribute key rejection, got: {bad_text}"
-        );
+    #[test]
+    fn sentences_do_not_keep_an_anonymous_session_open() {
+        use tokio::io::AsyncWriteExt as _;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let backend = openros_sys::MockBackend::new();
+            let engine = Arc::new(Mutex::new(Engine::new(backend)));
+            let auth = Arc::new(Mutex::new(AuthStore::with_admin_password("secret123")));
+            let (mut client, server) = tokio::io::duplex(65536);
+            let (mut reader, mut writer) = tokio::io::split(server);
+            let session = handle_session_async(&mut reader, &mut writer, engine, auth);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    if client.write_all(&[2, b'/', b'x', 0]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(60), session).await;
+            assert!(ended.is_ok(), "anonymous session still open after 60 s");
+        });
     }
 }

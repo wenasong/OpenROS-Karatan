@@ -106,9 +106,10 @@ build_iot() {
             bundle_elf "$b" "$d" "/usr/bin/$tool"
         fi
     done
+    # OR-42: Bind MQTT broker to loopback and disable anonymous access by default
     cat > "$d/etc/mosquitto/mosquitto.conf.default" <<'EOF'
-listener 1883 0.0.0.0
-allow_anonymous true
+listener 1883 127.0.0.1
+allow_anonymous false
 persistence true
 persistence_location /rw/var/lib/mosquitto/
 log_dest file /run/openros-iot-mosquitto.log
@@ -537,6 +538,7 @@ build_proxy_lb() {
 #     timeout server  30s
 # frontend http_in
 #     bind *:8080
+#     option disable-h2-upgrade
 #     default_backend app_pool
 # backend app_pool
 #     balance roundrobin

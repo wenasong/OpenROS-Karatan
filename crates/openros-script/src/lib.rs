@@ -12,7 +12,7 @@
 //! - `/import` declarative `.rsc` replay with `dry_run` mode
 //! - Event hooks (`DhcpLease`, `PppUp`, `PppDown`, `NetwatchUp`, `NetwatchDown`)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use openros_engine::{CommandOutput, Engine};
 use openros_sys::SystemBackend;
@@ -26,6 +26,10 @@ pub enum ScriptVal {
     Bool(bool),
     Array(Vec<ScriptVal>),
     Nothing,
+    /// RouterOS `nil`: returned by `:find` (and `:pick`) when nothing matches.
+    /// Distinct from `nothing` (declared-but-unset variable): `[:typeof $x]`
+    /// reports "nil" for this and "nothing" for `Nothing`.
+    Nil,
 }
 
 impl ScriptVal {
@@ -35,7 +39,7 @@ impl ScriptVal {
             Self::Int(n) => n.to_string(),
             Self::Bool(b) => if *b { "true" } else { "false" }.into(),
             Self::Array(items) => items.iter().map(Self::as_str).collect::<Vec<_>>().join(";"),
-            Self::Nothing => String::new(),
+            Self::Nothing | Self::Nil => String::new(),
         }
     }
 
@@ -57,10 +61,12 @@ impl ScriptVal {
             Self::Int(n) => *n != 0,
             Self::Str(s) => !s.is_empty() && s != "false" && s != "no" && s != "0",
             Self::Array(a) => !a.is_empty(),
-            Self::Nothing => false,
+            Self::Nothing | Self::Nil => false,
         }
     }
 }
+
+const MAX_EXPR_DEPTH: usize = 64;
 
 /// Persistent + local script execution environment.
 #[derive(Debug, Default)]
@@ -68,6 +74,7 @@ pub struct ScriptVm {
     pub globals: BTreeMap<String, ScriptVal>,
     pub output: Vec<String>,
     steps: usize,
+    expr_depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -351,6 +358,23 @@ impl ScriptVm {
         engine: &mut Engine<B>,
         actor: &str,
     ) -> Result<ScriptVal, String> {
+        // OR-37: Bound expression recursion depth to prevent stack overflow from user input.
+        if self.expr_depth >= MAX_EXPR_DEPTH {
+            return Err("expression nesting depth limit exceeded".into());
+        }
+        self.expr_depth += 1;
+        let res = self.eval_expr_inner(raw, locals, engine, actor);
+        self.expr_depth -= 1;
+        res
+    }
+
+    fn eval_expr_inner<B: SystemBackend>(
+        &mut self,
+        raw: &str,
+        locals: &mut BTreeMap<String, ScriptVal>,
+        engine: &mut Engine<B>,
+        actor: &str,
+    ) -> Result<ScriptVal, String> {
         let s = raw.trim();
         if s.is_empty() {
             return Ok(ScriptVal::Nothing);
@@ -373,11 +397,27 @@ impl ScriptVm {
             return Ok(ScriptVal::Array(arr));
         }
 
-        // Binary operators by ascending precedence
-        for op in [
-            "||", "&&", "!=", "<=", ">=", "=", "<", ">", ".", "+", "-", "*", "/", "%",
+        // Binary operators by ascending precedence; `*`, `/` and `%` share one
+        // level and associate left-to-right, as in RouterOS.
+        for ops in [
+            &["||"][..],
+            &["&&"],
+            &["|"],
+            &["^"],
+            &["&"],
+            &["!="],
+            &["<="],
+            &[">="],
+            &["="],
+            &["<"],
+            &[">"],
+            &["<<", ">>"],
+            &["."],
+            &["+"],
+            &["-"],
+            &["*", "/", "%"],
         ] {
-            if let Some((lhs_s, rhs_s)) = split_binary_op(s, op) {
+            if let Some((op, lhs_s, rhs_s)) = split_binary_op(s, ops) {
                 let lhs = self.eval_expr(lhs_s, locals, engine, actor)?;
                 let rhs = self.eval_expr(rhs_s, locals, engine, actor)?;
                 return apply_binary_op(op, lhs, rhs);
@@ -415,13 +455,13 @@ impl ScriptVm {
         actor: &str,
     ) -> Result<ScriptVal, String> {
         let trimmed = inner.trim();
-        // [H-13] Built-in RouterOS script helper functions: :len, :typeof, :pick
+        // [H-13] Built-in RouterOS script helper functions: :len, :typeof, :pick, :find
         if let Some(arg) = trimmed.strip_prefix(":len ") {
             let v = self.eval_expr(arg.trim(), locals, engine, actor)?;
             let n = match v {
                 ScriptVal::Array(a) => a.len(),
                 ScriptVal::Str(s) => s.chars().count(),
-                ScriptVal::Nothing => 0,
+                ScriptVal::Nothing | ScriptVal::Nil => 0,
                 other => other.as_str().chars().count(),
             };
             return Ok(ScriptVal::Int(n as i64));
@@ -434,28 +474,12 @@ impl ScriptVm {
                 ScriptVal::Str(_) => "str",
                 ScriptVal::Array(_) => "array",
                 ScriptVal::Nothing => "nothing",
+                ScriptVal::Nil => "nil",
             };
             return Ok(ScriptVal::Str(t.to_string()));
         }
         if let Some(rest) = trimmed.strip_prefix(":pick ") {
-            let mut toks = Vec::new();
-            let mut cur = String::new();
-            let mut in_q = false;
-            for ch in rest.chars() {
-                if ch == '"' {
-                    in_q = !in_q;
-                    cur.push(ch);
-                } else if ch.is_whitespace() && !in_q {
-                    if !cur.is_empty() {
-                        toks.push(std::mem::take(&mut cur));
-                    }
-                } else {
-                    cur.push(ch);
-                }
-            }
-            if !cur.is_empty() {
-                toks.push(cur);
-            }
+            let toks = split_script_args(rest);
             if toks.len() < 2 {
                 return Err("usage: [:pick <str|array> <start> [end]]".into());
             }
@@ -494,6 +518,47 @@ impl ScriptVm {
                     }
                 }
             };
+        }
+        if let Some(rest) = trimmed.strip_prefix(":find ") {
+            // RouterOS `:find <haystack> <needle> [start]`: 0-based index of
+            // the first match strictly AFTER `start` (default -1, i.e. from
+            // the beginning), or `nil` when there is no match. Works on
+            // strings (substring) and arrays (element equality).
+            let toks = split_script_args(rest);
+            if toks.len() < 2 || toks.len() > 3 {
+                return Err("usage: [:find <str|array> <needle> [start]]".into());
+            }
+            let haystack = self.eval_expr(&toks[0], locals, engine, actor)?;
+            let needle = self.eval_expr(&toks[1], locals, engine, actor)?;
+            let start = if toks.len() == 3 {
+                self.eval_expr(&toks[2], locals, engine, actor)?.as_i64()?
+            } else {
+                -1
+            };
+            let from = (start + 1).max(0) as usize;
+            let found = match &haystack {
+                ScriptVal::Array(items) => items
+                    .iter()
+                    .enumerate()
+                    .skip(from)
+                    .find(|(_, item)| **item == needle)
+                    .map(|(i, _)| i),
+                other => {
+                    let hay: Vec<char> = other.as_str().chars().collect();
+                    let ndl: Vec<char> = needle.as_str().chars().collect();
+                    if ndl.is_empty() {
+                        (from <= hay.len()).then_some(from)
+                    } else if from + ndl.len() > hay.len() {
+                        None
+                    } else {
+                        (from..=hay.len() - ndl.len()).find(|&i| hay[i..i + ndl.len()] == ndl[..])
+                    }
+                }
+            };
+            return Ok(match found {
+                Some(i) => ScriptVal::Int(i as i64),
+                None => ScriptVal::Nil,
+            });
         }
         // Support `[/system identity get name]`
         if let Some((menu_part, field)) = trimmed.split_once(" get ") {
@@ -577,6 +642,38 @@ impl ScriptVm {
         let out = engine.execute(&expanded, actor)?;
         Ok(ScriptVal::Str(out.text.trim().to_string()))
     }
+}
+
+/// Split builtin arguments on whitespace, keeping quoted strings and
+/// nested `[]`/`{}`/`()` groups (array literals, command substitutions)
+/// intact as single tokens.
+fn split_script_args(rest: &str) -> Vec<String> {
+    let mut toks = Vec::new();
+    let mut cur = String::new();
+    let mut in_q = false;
+    let mut depth = 0i32;
+    for ch in rest.chars() {
+        if ch == '"' {
+            in_q = !in_q;
+            cur.push(ch);
+        } else if !in_q && matches!(ch, '[' | '{' | '(') {
+            depth += 1;
+            cur.push(ch);
+        } else if !in_q && matches!(ch, ']' | '}' | ')') {
+            depth -= 1;
+            cur.push(ch);
+        } else if ch.is_whitespace() && !in_q && depth <= 0 {
+            if !cur.is_empty() {
+                toks.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        toks.push(cur);
+    }
+    toks
 }
 
 fn script_pattern_matches(haystack: &str, pattern: &str) -> bool {
@@ -668,6 +765,10 @@ impl ScriptVm {
                     }
                     i += 1;
                 }
+                // OR-37: Check balanced `]` before slicing so unterminated `[` never panics.
+                if depth != 0 || i <= start {
+                    return Err("unterminated '[' in command substitution".into());
+                }
                 let sub = &cmd[start..i - 1];
                 let val = self.eval_command_sub(sub, locals, engine, actor)?;
                 out.push_str(&val.as_str());
@@ -682,20 +783,61 @@ impl ScriptVm {
 }
 
 /// Replay a declarative `.rsc` export file against `engine`.
+///
+/// OR-47: Atomic rollback on any line failure + multi-line quoted string support.
 pub fn import_rsc<B: SystemBackend>(
     engine: &mut Engine<B>,
     source: &str,
     actor: &str,
 ) -> Result<usize, String> {
-    let mut applied = 0usize;
+    // Coalesce physical lines when a double-quoted string spans multiple lines (e.g. multi-line comments).
+    let mut logical_lines: Vec<(usize, String)> = Vec::new();
+    let mut buf = String::new();
+    let mut start_line = 1usize;
+    let mut in_quote = false;
+    let mut escaped = false;
     for (idx, raw_line) in source.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+        let line_no = idx + 1;
+        if !in_quote {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            start_line = line_no;
+            buf.clear();
+            buf.push_str(trimmed);
+        } else {
+            buf.push_str("\\n");
+            buf.push_str(raw_line);
         }
-        engine
-            .execute(line, actor)
-            .map_err(|e| format!("import line {}: {e}", idx + 1))?;
+        for ch in raw_line.chars() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' && in_quote {
+                escaped = true;
+            } else if ch == '"' {
+                in_quote = !in_quote;
+            }
+        }
+        if !in_quote {
+            logical_lines.push((start_line, std::mem::take(&mut buf)));
+        }
+    }
+    if in_quote {
+        return Err(format!(
+            "import line {start_line}: unterminated double quote"
+        ));
+    }
+
+    let before = engine.backend().snapshot();
+    let saved_ctx = engine.context().to_vec();
+    let mut applied = 0usize;
+    for (line_no, line) in logical_lines {
+        if let Err(e) = engine.execute(&line, actor) {
+            let _ = engine.backend_mut().restore(before);
+            engine.set_context(saved_ctx);
+            return Err(format!("import line {line_no}: {e}"));
+        }
         applied += 1;
     }
     Ok(applied)
@@ -708,14 +850,72 @@ pub fn import_rsc_transactional<B: SystemBackend>(
     actor: &str,
     dry_run: bool,
 ) -> Result<usize, String> {
+    import_rsc_reporting(engine, source, actor, dry_run).map(|report| report.statements)
+}
+
+/// What an import did, for the message shown to the operator.
+pub struct ImportReport {
+    pub statements: usize,
+    /// Accounts this import left without a password, which therefore cannot log in.
+    pub needs_password: Vec<String>,
+}
+
+impl ImportReport {
+    /// A line naming those accounts, or nothing when there are none.
+    pub fn password_note(&self) -> String {
+        if self.needs_password.is_empty() {
+            return String::new();
+        }
+        format!(
+            "No password: {}. Set one (/user set <name> password=... disabled=no) before they can log in.\n",
+            self.needs_password.join(", ")
+        )
+    }
+}
+
+fn locked_accounts<B: SystemBackend>(engine: &Engine<B>) -> BTreeSet<String> {
+    engine
+        .backend()
+        .list_generic("user")
+        .into_iter()
+        // The locked-password marks of `openros_auth::is_locked_password`.
+        .filter(|row| matches!(row.get("password").map(String::as_str), Some("!" | "*")))
+        .filter_map(|mut row| row.remove("name"))
+        .collect()
+}
+
+fn import_counting_locked<B: SystemBackend>(
+    engine: &mut Engine<B>,
+    source: &str,
+    actor: &str,
+) -> Result<ImportReport, String> {
+    let before = locked_accounts(engine);
+    let statements = import_rsc(engine, source, actor)?;
+    let needs_password = locked_accounts(engine)
+        .difference(&before)
+        .cloned()
+        .collect();
+    Ok(ImportReport {
+        statements,
+        needs_password,
+    })
+}
+
+/// [`import_rsc_transactional`] that also reports the accounts still waiting for a password.
+pub fn import_rsc_reporting<B: SystemBackend>(
+    engine: &mut Engine<B>,
+    source: &str,
+    actor: &str,
+    dry_run: bool,
+) -> Result<ImportReport, String> {
     if dry_run {
         // [H-06] Run dry-run on an isolated MockBackend snapshot so the live kernel is never touched.
         let mut mock = openros_sys::MockBackend::new();
         mock.restore(engine.backend().snapshot())?;
         let mut dry_engine = Engine::new(mock);
-        return import_rsc(&mut dry_engine, source, actor);
+        return import_counting_locked(&mut dry_engine, source, actor);
     }
-    import_rsc(engine, source, actor)
+    import_counting_locked(engine, source, actor)
 }
 
 /// Execute a single interactive CLI line with full RouterOS scripting support:
@@ -770,24 +970,20 @@ pub fn execute_cli_line<B: SystemBackend>(
             }
         }
         let raw_name = file_arg.ok_or("usage: /import <file.rsc> [dry-run=yes]")?;
-        let path = {
-            let p = std::path::PathBuf::from(&raw_name);
-            if p.is_absolute() && p.exists() {
-                p
-            } else {
-                engine.files_dir().join(&raw_name)
-            }
-        };
+        // OR-39: Strictly confine `/import` to `engine.files_dir()` (reject absolute paths & `..`).
+        let path = openros_engine::resolve_confined_file_path(engine.files_dir(), &raw_name)?;
         let source = std::fs::read_to_string(&path)
             .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
         let saved_ctx = engine.context().to_vec();
         engine.set_context(Vec::new());
-        let count = import_rsc_transactional(engine, &source, actor, dry_run);
+        let report = import_rsc_reporting(engine, &source, actor, dry_run);
         engine.set_context(saved_ctx);
-        let n = count?;
+        let report = report?;
         return Ok(CommandOutput::message(format!(
-            "{} {n} lines from {raw_name}\n",
-            if dry_run { "Validated" } else { "Imported" }
+            "{} {} lines from {raw_name}\n{}",
+            if dry_run { "Validated" } else { "Imported" },
+            report.statements,
+            report.password_note()
         )));
     }
 
@@ -819,6 +1015,9 @@ pub fn execute_cli_line<B: SystemBackend>(
         let Some(rec) = found else {
             return Err(format!("no such script '{target}'"));
         };
+        // Netwatch, traffic monitor and nested runs all come through here.
+        let actor = engine.script_run_actor(actor, rec.get("owner").map(String::as_str));
+        let actor = actor.as_str();
         let source = rec.get("source").cloned().unwrap_or_default();
         let prev_len = vm.output.len();
         let saved_ctx = engine.context().to_vec();
@@ -1016,17 +1215,46 @@ fn extract_kv_value<'a>(s: &'a str, key: &str) -> Result<&'a str, String> {
     Ok(&after[..end])
 }
 
-fn split_binary_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
+/// True when the `+`/`-` at `idx` is glued between two bare-word characters, as in
+/// `wb-script-ran` or `my-list`. RouterOS treats such a token as a plain string, so it must not
+/// be split as arithmetic. Digits on both sides stay arithmetic (`10-4`); a letter next to a
+/// number counts as a bare word (`a-1`, `1-a`) because RouterOS identifiers may end in a digit.
+/// Spacing always wins: `$a - $b` and `10 - 4` keep their operator because the neighbours are
+/// whitespace, and a `$`-prefixed token is a variable rather than a bare word.
+fn is_bare_word_sign(bytes: &[u8], idx: usize) -> bool {
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let Some(&prev) = bytes.get(idx.wrapping_sub(1)) else {
+        return false;
+    };
+    let Some(&next) = bytes.get(idx + 1) else {
+        return false;
+    };
+    if !is_word(prev) || !is_word(next) {
+        return false;
+    }
+    // Both sides numeric -> real arithmetic (`10-4`, `7-3`).
+    if prev.is_ascii_digit() && next.is_ascii_digit() {
+        return false;
+    }
+    // Walk back over the word: a `$` prefix means a variable, so keep the operator.
+    let start = bytes[..idx]
+        .iter()
+        .rposition(|&b| !is_word(b))
+        .map_or(0, |p| p + 1);
+    bytes.get(start.wrapping_sub(1)) != Some(&b'$')
+}
+
+fn split_binary_op<'a>(s: &'a str, ops: &[&'a str]) -> Option<(&'a str, &'a str, &'a str)> {
     let bytes = s.as_bytes();
-    let op_bytes = op.as_bytes();
     let mut paren = 0usize;
     let mut bracket = 0usize;
     let mut brace = 0usize;
     let mut in_quotes = false;
 
     // [H-12] Split on the RIGHTMOST top-level operator so `-`, `/`, `%`, etc. are left-associative
-    // (e.g. `10-4-3` -> `(10-4)-3 = 3`, `100/5/2` -> `(100/5)/2 = 10`).
-    let mut best: Option<usize> = None;
+    // (e.g. `10-4-3` -> `(10-4)-3 = 3`, `100/5/2` -> `(100/5)/2 = 10`). Operators in
+    // `ops` share one precedence level, so `2*3/2` splits at `/` -> `(2*3)/2 = 3`.
+    let mut best: Option<(usize, &'a str)> = None;
     for i in 0..bytes.len() {
         match bytes[i] {
             b'"' => in_quotes = !in_quotes,
@@ -1038,13 +1266,10 @@ fn split_binary_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
             b'}' if !in_quotes => brace = brace.saturating_sub(1),
             _ => {}
         }
-        if !in_quotes
-            && paren == 0
-            && bracket == 0
-            && brace == 0
-            && i > 0
-            && bytes[i..].starts_with(op_bytes)
-        {
+        let Some(&op) = ops.iter().find(|op| bytes[i..].starts_with(op.as_bytes())) else {
+            continue;
+        };
+        if !in_quotes && paren == 0 && bracket == 0 && brace == 0 && i > 0 {
             // Avoid splitting `!=`, `<=`, `>=` when searching for `=`, `<`, `>`
             if op == "="
                 && (bytes[i - 1] == b'!'
@@ -1054,7 +1279,17 @@ fn split_binary_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
             {
                 continue;
             }
-            if (op == "<" || op == ">") && bytes.get(i + 1) == Some(&b'=') {
+            if (op == "<" || op == ">")
+                && (bytes.get(i + 1) == Some(&b'=')
+                    || bytes[i - 1] == bytes[i]
+                    || bytes.get(i + 1) == Some(&bytes[i]))
+            {
+                continue;
+            }
+            // Avoid splitting `&&`/`||` when searching for bitwise `&`/`|`
+            if (op == "&" || op == "|")
+                && (bytes[i - 1] == bytes[i] || bytes.get(i + 1) == Some(&bytes[i]))
+            {
                 continue;
             }
             // Only treat `.` as string concat when surrounded by spaces or quotes/vars
@@ -1064,10 +1299,25 @@ fn split_binary_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
             {
                 continue;
             }
-            best = Some(i);
+            // A `+`/`-` right after another operator is unary (`6/-2`, `2*-3`)
+            if (op == "+" || op == "-")
+                && s[..i]
+                    .trim_end()
+                    .bytes()
+                    .next_back()
+                    .is_some_and(|b| b"*/%+-=<>!&|(".contains(&b))
+            {
+                continue;
+            }
+            // A glued `+`/`-` inside an unquoted bare word is part of the word,
+            // not arithmetic (`wb-script-ran`, `my-list`).
+            if (op == "+" || op == "-") && is_bare_word_sign(bytes, i) {
+                continue;
+            }
+            best = Some((i, op));
         }
     }
-    best.map(|i| (s[..i].trim(), s[i + op.len()..].trim()))
+    best.map(|(i, op)| (op, s[..i].trim(), s[i + op.len()..].trim()))
 }
 
 fn apply_binary_op(op: &str, lhs: ScriptVal, rhs: ScriptVal) -> Result<ScriptVal, String> {
@@ -1096,6 +1346,22 @@ fn apply_binary_op(op: &str, lhs: ScriptVal, rhs: ScriptVal) -> Result<ScriptVal
         "<=" => Ok(ScriptVal::Bool(lhs.as_i64()? <= rhs.as_i64()?)),
         ">" => Ok(ScriptVal::Bool(lhs.as_i64()? > rhs.as_i64()?)),
         ">=" => Ok(ScriptVal::Bool(lhs.as_i64()? >= rhs.as_i64()?)),
+        "&" => Ok(ScriptVal::Int(lhs.as_i64()? & rhs.as_i64()?)),
+        "|" => Ok(ScriptVal::Int(lhs.as_i64()? | rhs.as_i64()?)),
+        "^" => Ok(ScriptVal::Int(lhs.as_i64()? ^ rhs.as_i64()?)),
+        "<<" | ">>" => {
+            let shift =
+                u32::try_from(rhs.as_i64()?).map_err(|_| "shift count out of range".to_string())?;
+            let value = lhs.as_i64()?;
+            let shifted = if op == "<<" {
+                value.checked_shl(shift)
+            } else {
+                value.checked_shr(shift)
+            };
+            shifted
+                .map(ScriptVal::Int)
+                .ok_or_else(|| "shift count out of range".to_string())
+        }
         "&&" => Ok(ScriptVal::Bool(lhs.is_truthy() && rhs.is_truthy())),
         "||" => Ok(ScriptVal::Bool(lhs.is_truthy() || rhs.is_truthy())),
         _ => Err(format!("unsupported operator '{op}'")),
@@ -1234,6 +1500,116 @@ mod tests {
     }
 
     #[test]
+    fn hyphenated_bare_words_stay_strings_and_arithmetic_still_works() {
+        let mut engine = Engine::new(openros_sys::MockBackend::default());
+        let mut vm = ScriptVm::new();
+
+        // Bare words glued by `-`/`+` are plain strings, not subtraction.
+        let out = vm
+            .eval(
+                ":put wb-script-ran; :put a-b; :put my-list; :put add-src-to-address-list; \
+                 :put a-1; :put 1-a; :put a+b",
+                &mut engine,
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                "wb-script-ran",
+                "a-b",
+                "my-list",
+                "add-src-to-address-list",
+                "a-1",
+                "1-a",
+                "a+b",
+            ]
+        );
+
+        // Numbers and variables keep arithmetic, spaced or glued.
+        let mut vm = ScriptVm::new();
+        let out = vm
+            .eval(
+                ":global x 10; :global y 4; :put ($x-$y); :put ($x - $y); \
+                 :put (10-4); :put (10 - 4); :put (7+3); :put wb-script-ran",
+                &mut engine,
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(out, vec!["6", "6", "6", "6", "10", "wb-script-ran"]);
+
+        // A stored script with a hyphenated message runs and reaches the log (BUG-01).
+        let mut vm = ScriptVm::new();
+        let mut ctx = Vec::new();
+        execute_cli_line(
+            &mut vm,
+            &mut engine,
+            &mut ctx,
+            "/system script add name=demo source=\":log info wb-script-ran\"",
+            "admin",
+        )
+        .unwrap();
+        execute_cli_line(
+            &mut vm,
+            &mut engine,
+            &mut ctx,
+            "/system script run demo",
+            "admin",
+        )
+        .unwrap();
+        let log_out =
+            execute_cli_line(&mut vm, &mut engine, &mut ctx, "/log print", "admin").unwrap();
+        assert!(
+            log_out.text.contains("wb-script-ran"),
+            "hyphenated :log message should reach the log: {}",
+            log_out.text
+        );
+    }
+
+    #[test]
+    fn mixed_multiplicative_operators_are_left_associative() {
+        let mut engine = Engine::new(openros_sys::MockBackend::default());
+        let mut vm = ScriptVm::new();
+        let out = vm
+            .eval(
+                ":put (2*3/2); :put (2*3%2); :put (100/5*2); :put (2%3*4); \
+                 :put (3*4/2%5); :put (2+3*4); :put ((2+3)*4); :put (7/2); \
+                 :put (7%3); :put (-2*3); :put (6/-2)",
+                &mut engine,
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            vec!["3", "0", "40", "8", "1", "14", "20", "3", "1", "-6", "-3"]
+        );
+    }
+
+    #[test]
+    fn bitwise_operators_evaluate_as_integers() {
+        let mut engine = Engine::new(openros_sys::MockBackend::default());
+        let mut vm = ScriptVm::new();
+        let out = vm
+            .eval(
+                ":put (5 & 3); :put (5 | 3); :put (5 ^ 3); :put (1 << 4); \
+                 :put (256 >> 4); :put (1 + 2 << 3); :put (2 * 3 & 6); \
+                 :put (1 | 2 & 3); :put (-8 >> 2); :put ((5 & 3) = 1); \
+                 :put (true && true); :put (false || true)",
+                &mut engine,
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                "1", "7", "6", "16", "16", "24", "6", "3", "-2", "true", "true", "true"
+            ]
+        );
+        assert!(vm.eval(":put (1 << 64)", &mut engine, "admin").is_err());
+        assert!(vm.eval(":put (1 << -1)", &mut engine, "admin").is_err());
+    }
+
+    #[test]
     fn script_builtins_len_typeof_pick() {
         let mut engine = Engine::new(openros_sys::MockBackend::default());
         let mut vm = ScriptVm::new();
@@ -1245,5 +1621,137 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out, vec!["5", "num", "bcd"]);
+    }
+    #[test]
+    fn script_builtin_find_string_and_array() {
+        let mut engine = Engine::new(openros_sys::MockBackend::default());
+        let mut vm = ScriptVm::new();
+        let out = vm
+            .eval(
+                ":put [:find \"abcdef\" \"cd\"]; \
+                 :put [:typeof [:find \"abcdef\" \"zz\"]]; \
+                 :put [:find \"abcabc\" \"bc\" 2]; \
+                 :put [:find \"abcabc\" \"bc\" 1]; \
+                 :put [:find \"abc\" \"\"]; \
+                 :put [:typeof [:find \"abc\" \"a\" 5]]; \
+                 :put [:find {1;2;3} 2]; \
+                 :put [:typeof [:find {1;2;3} 9]]; \
+                 :local s \"hello world\"; :put [:find $s \"world\"]; \
+                 :put [:typeof [:find $s \"mars\"]]",
+                &mut engine,
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            vec!["2", "nil", "4", "4", "0", "nil", "1", "nil", "6", "nil"]
+        );
+        // Wrong argument count is a usage error, like :pick.
+        let err = vm
+            .eval(":put [:find \"abc\"]", &mut engine, "admin")
+            .unwrap_err();
+        assert!(err.contains("usage: [:find"), "{err}");
+    }
+
+    #[test]
+    fn or47_import_handles_multiline_comments_and_rolls_back_atomically() {
+        let mut engine = Engine::new(openros_sys::MockBackend::default());
+        // 1. Multi-line double-quoted comment in .rsc imports cleanly
+        let rsc_ok =
+            "/ip firewall address-list\nadd list=mgmt address=10.0.0.1 comment=\"line1\nline2\"\n";
+        let n = import_rsc(&mut engine, rsc_ok, "admin").unwrap();
+        assert_eq!(n, 2);
+        let list = engine.backend().list_address_lists();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].address, "10.0.0.1");
+
+        // 2. Error mid-file rolls back earlier lines atomically
+        let rsc_bad = "/system identity set name=partial-bad\n/ip firewall filter add chain=input action=drop place-before=bogus\n";
+        assert!(import_rsc(&mut engine, rsc_bad, "admin").is_err());
+        assert_ne!(engine.identity(), "partial-bad");
+        assert!(engine.backend().list_firewall_rules("filter").is_empty());
+    }
+
+    #[test]
+    fn script_run_uses_no_more_rights_than_its_last_editor() {
+        let mut engine = Engine::new(openros_sys::MockBackend::new());
+        engine
+            .execute(
+                "/user add name=noc group=write password=Noc-pass-1",
+                "admin",
+            )
+            .unwrap();
+        engine
+            .execute(
+                "/system script add name=job source=\":log info a\"",
+                "admin",
+            )
+            .unwrap();
+        engine
+            .execute(
+                "/system script set job source=\"/user add name=extra group=full password=Extra-pass-1\"",
+                "noc",
+            )
+            .unwrap();
+        let mut vm = ScriptVm::new();
+        let mut ctx = Vec::new();
+        let run = execute_cli_line(
+            &mut vm,
+            &mut engine,
+            &mut ctx,
+            "/system script run job",
+            "admin",
+        );
+        assert!(run.is_err());
+        assert!(
+            !engine
+                .backend()
+                .list_generic("user")
+                .iter()
+                .any(|u| u.get("name").map(String::as_str) == Some("extra"))
+        );
+    }
+
+    #[test]
+    fn import_names_the_accounts_that_need_a_password() {
+        let mut engine = Engine::new(openros_sys::MockBackend::new());
+        // Already locked before the import, so not something this import left behind.
+        engine
+            .execute("/user add name=keyonly group=read", "admin")
+            .unwrap();
+        let source = "/user add name=alice group=write disabled=yes\n\
+                      /user add name=bob group=read disabled=yes\n\
+                      /user add name=carol group=read password=Carol-pass-1\n";
+
+        let preview = import_rsc_reporting(&mut engine, source, "admin", true).unwrap();
+        assert_eq!(preview.needs_password, ["alice", "bob"]);
+
+        let report = import_rsc_reporting(&mut engine, source, "admin", false).unwrap();
+        assert_eq!(report.needs_password, ["alice", "bob"]);
+        let note = report.password_note();
+        assert!(note.starts_with("No password: alice, bob."), "{note}");
+        assert!(!note.contains("Carol-pass-1"));
+    }
+
+    #[test]
+    fn imported_container_env_values_stay_out_of_the_log() {
+        let dir = std::env::temp_dir().join(format!("openros-env-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("envs.rsc"),
+            "/container envs\nadd name=a key=A value=ImportSecret!1\n",
+        )
+        .unwrap();
+        let mut engine = Engine::new(MockBackend::new());
+        engine.set_files_dir(dir.clone());
+        let mut vm = ScriptVm::new();
+        let mut ctx = Vec::new();
+        execute_cli_line(&mut vm, &mut engine, &mut ctx, "/import envs.rsc", "admin").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(engine.backend().list_generic("container/envs").len(), 1);
+        let log = engine.execute("/log print", "admin").unwrap().text;
+        assert!(log.contains("name=a"), "{log}");
+        assert!(!log.contains("ImportSecret!1"), "{log}");
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "openros-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openros-verify"
+path = "src/main.rs"
+
+[dependencies]
+openros-pkgsig = { path = "../../crates/openros-pkgsig" }
+
+[lints]
+workspace = true

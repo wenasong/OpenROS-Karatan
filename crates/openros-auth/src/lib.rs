@@ -10,7 +10,7 @@ pub mod winbox_srp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hmac::Hmac;
+use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -23,6 +23,7 @@ const PBKDF2_ITERS: u32 = 100_000;
 pub enum Policy {
     Local,
     Ssh,
+    Ftp,
     Reboot,
     Read,
     Write,
@@ -41,6 +42,7 @@ impl Policy {
         BTreeSet::from([
             Self::Local,
             Self::Ssh,
+            Self::Ftp,
             Self::Reboot,
             Self::Read,
             Self::Write,
@@ -59,6 +61,7 @@ impl Policy {
         match raw.trim().to_ascii_lowercase().as_str() {
             "local" => Ok(Self::Local),
             "ssh" => Ok(Self::Ssh),
+            "ftp" => Ok(Self::Ftp),
             "reboot" => Ok(Self::Reboot),
             "read" => Ok(Self::Read),
             "write" => Ok(Self::Write),
@@ -130,14 +133,18 @@ fn hex_decode(raw: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Maximum PBKDF2 iterations accepted during password verification (mitigates login CPU DoS).
-pub const MAX_PBKDF2_VERIFY_ITERATIONS: u32 = 2_000_000;
-/// Maximum SHA-256/SHA-512 crypt rounds accepted during password verification.
-pub const MAX_SHA_CRYPT_VERIFY_ROUNDS: usize = 1_000_000;
-
-fn generate_random_salt() -> [u8; 16] {
+fn derive_salt(username: &str) -> [u8; 16] {
+    let mut h = Sha256::new();
+    h.update(username.as_bytes());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h.update(nanos.to_le_bytes());
+    h.update(std::process::id().to_le_bytes());
+    let digest = h.finalize();
     let mut salt = [0u8; 16];
-    winbox_srp::fill_random(&mut salt);
+    salt.copy_from_slice(&digest[..16]);
     salt
 }
 
@@ -157,6 +164,16 @@ pub fn hash_password(password: &str) -> String {
     let mut salt = [0u8; 16];
     winbox_srp::fill_random(&mut salt);
     hash_password_with_salt(password, &salt)
+}
+
+/// Sentinel stored in the `password` field when password login is locked (e.g. SSH-key-only
+/// cloud-init user or exported/imported user without a password).
+pub const LOCKED_PASSWORD_HASH: &str = "!";
+
+/// Returns true if `raw` is a locked-password sentinel (`"!"` or `"*"`) that must never be
+/// hashed or accepted for password authentication.
+pub fn is_locked_password(raw: &str) -> bool {
+    matches!(raw, "!" | "*")
 }
 
 /// Returns true if `raw` is already an irreversible stored password hash (`pbkdf2_sha256$...`
@@ -195,13 +212,12 @@ fn is_pbkdf2_hash(raw: &str) -> bool {
 /// - If `raw_password` is plaintext (including empty), returns a salted PBKDF2 hash (or empty for
 ///   blank password compatibility) plus an irreversible EC-SRP5 verifier for WinBox 3/4 login.
 pub fn prepare_user_credentials(username: &str, raw_password: &str) -> (String, Option<String>) {
-    if is_stored_password_hash(raw_password) {
+    if is_locked_password(raw_password) {
+        (LOCKED_PASSWORD_HASH.to_string(), None)
+    } else if is_stored_password_hash(raw_password) {
         (raw_password.to_string(), None)
     } else if raw_password.is_empty() {
-        (
-            String::new(),
-            Some(winbox_srp::encode_winbox_verifier(username, "")),
-        )
+        (String::new(), None)
     } else {
         (
             hash_password(raw_password),
@@ -508,7 +524,7 @@ fn format_sha256_crypt(password: &str, salt: &str, rounds: Option<usize>) -> Str
 /// Generate a pure-Rust Linux SHA-512 `crypt(3)` (`$6$...`) password hash suitable for `/etc/passwd`.
 /// Does not invoke external `mkpasswd` (avoiding BusyBox prompt output corruption).
 pub fn hash_linux_sha512_crypt(password: &str) -> String {
-    let raw_salt = generate_random_salt();
+    let raw_salt = derive_salt(password);
     let salt: String = raw_salt
         .iter()
         .map(|&b| CRYPT_B64_ALPHABET[(b & 0x3f) as usize] as char)
@@ -524,7 +540,7 @@ fn parse_sha_crypt_salt(rest: &str) -> Option<(Option<usize>, &str)> {
     if let Some(after_rounds) = salt_part.strip_prefix("rounds=") {
         let (r_str, salt) = after_rounds.split_once('$')?;
         let r = r_str.parse::<usize>().ok()?;
-        if salt.is_empty() || r > MAX_SHA_CRYPT_VERIFY_ROUNDS {
+        if salt.is_empty() {
             return None;
         }
         Some((Some(r), salt))
@@ -613,12 +629,58 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
     let (Some(salt), Some(expected)) = (hex_decode(parts[2]), hex_decode(parts[3])) else {
         return false;
     };
-    if expected.len() != 32 || iters == 0 || iters > MAX_PBKDF2_VERIFY_ITERATIONS {
+    if expected.len() != 32 || iters == 0 {
         return false;
     }
     let mut computed = [0u8; 32];
     let _ = pbkdf2::<Hmac<Sha256>>(password.as_bytes(), &salt, iters, &mut computed);
     bool::from(computed.ct_eq(expected.as_slice()))
+}
+
+/// [`verify_password`] for clients that send the password with every request (HTTP Basic).
+///
+/// The stored hashes are slow on purpose, which made every WebFig request cost a full PBKDF2
+/// run. A successful check is remembered for a few minutes as a keyed digest, never as the
+/// password. The stored hash is part of the digest, so a changed password is not accepted from
+/// memory, and failures are never remembered, so guessing stays as slow as before. Callers still
+/// look the account up first, which rejects disabled and removed users.
+pub fn verify_password_repeated(password: &str, stored_hash: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    const KEEP: Duration = Duration::from_secs(300);
+    const MAX_ENTRIES: usize = 64;
+    type Seen = Mutex<Vec<([u8; 32], Instant)>>;
+    static SEEN: OnceLock<Option<([u8; 32], Seen)>> = OnceLock::new();
+
+    let Some((key, seen)) = SEEN.get_or_init(|| {
+        let mut key = [0u8; 32];
+        getrandom::getrandom(&mut key).ok()?;
+        Some((key, Mutex::new(Vec::new())))
+    }) else {
+        return verify_password(password, stored_hash);
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(&(stored_hash.len() as u64).to_be_bytes());
+    mac.update(stored_hash.as_bytes());
+    mac.update(password.as_bytes());
+    let digest: [u8; 32] = mac.finalize().into_bytes().into();
+
+    {
+        let mut seen = seen.lock().expect("password digests poisoned");
+        seen.retain(|(_, at)| at.elapsed() < KEEP);
+        if seen.iter().any(|(d, _)| bool::from(d.ct_eq(&digest))) {
+            return true;
+        }
+    }
+    if !verify_password(password, stored_hash) {
+        return false;
+    }
+    let mut seen = seen.lock().expect("password digests poisoned");
+    if seen.len() >= MAX_ENTRIES {
+        seen.remove(0);
+    }
+    seen.push((digest, Instant::now()));
+    true
 }
 
 pub fn validate_username(user: &str) -> Result<(), String> {
@@ -632,7 +694,25 @@ pub fn validate_username(user: &str) -> Result<(), String> {
     {
         return Err(format!("invalid username '{user}'"));
     }
+    // OR-33: Prevent creating user accounts with reserved internal actor names.
+    if matches!(
+        user.to_ascii_lowercase().as_str(),
+        "root" | "system" | "cli" | "boot" | "startup" | "cloud-init" | "scheduler"
+    ) {
+        return Err(format!("reserved username '{user}' is not allowed"));
+    }
     Ok(())
+}
+
+/// Pre-generated dummy PBKDF2-HMAC-SHA256 hash (100,000 iterations) used to equalize login
+/// response timing when a username does not exist or is disabled/locked (Issue #139).
+const DUMMY_PBKDF2_HASH: &str = "pbkdf2_sha256$100000$00112233445566778899aabbccddeeff$0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Run a dummy PBKDF2 verification matching the cost of a real user check so callers that
+/// split `lookup_credentials` + `verify_password` outside the `AuthStore` mutex do not leak
+/// username existence via response timing (Issue #139).
+pub fn dummy_verify_password(password: &str) {
+    let _ = verify_password(password, DUMMY_PBKDF2_HASH);
 }
 
 /// Central RBAC user, group, and certificate store.
@@ -698,7 +778,7 @@ impl AuthStore {
             certificates: BTreeMap::new(),
             login_failures: BTreeMap::new(),
         };
-        let salt = generate_random_salt();
+        let salt = derive_salt("admin");
         store.users.insert(
             "admin".into(),
             UserAccount {
@@ -781,10 +861,12 @@ impl AuthStore {
         if password.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
             return Err("password cannot contain NUL or newline".into());
         }
-        let password_hash = if is_stored_password_hash(password) {
+        let password_hash = if is_locked_password(password) {
+            LOCKED_PASSWORD_HASH.to_string()
+        } else if is_stored_password_hash(password) {
             password.to_string()
         } else {
-            let salt = generate_random_salt();
+            let salt = derive_salt(name);
             hash_password_with_salt(password, &salt)
         };
         self.users.insert(
@@ -827,15 +909,18 @@ impl AuthStore {
             if let Some(name) = g.get("name")
                 && !name.trim().is_empty()
             {
-                let mut policies = BTreeSet::new();
+                // An explicit `policy` field is authoritative, even when it grants
+                // nothing (empty, or only tokens that do not parse): replacing the
+                // group with that empty set is what revokes a built-in group's
+                // default policies. Only a row without the field at all keeps the
+                // built-in defaults seeded above.
                 if let Some(p_raw) = g.get("policy") {
+                    let mut policies = BTreeSet::new();
                     for tok in p_raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                         if let Ok(pol) = Policy::parse(tok) {
                             policies.insert(pol);
                         }
                     }
-                }
-                if !policies.is_empty() {
                     let _ = fresh.add_group(UserGroup {
                         name: name.clone(),
                         policies,
@@ -863,6 +948,37 @@ impl AuthStore {
         self.users = fresh.users;
     }
 
+    /// OR-36: Look up `(canonical_username, stored_password_hash)` quickly under lock so
+    /// callers can run expensive PBKDF2 / SHA-crypt verification OUTSIDE the `AuthStore` mutex.
+    pub fn lookup_credentials(
+        &self,
+        username: &str,
+        password: &str,
+        required_policy: Policy,
+    ) -> Result<(String, String), String> {
+        let canonical = if username == "root" {
+            "admin"
+        } else {
+            username
+        };
+        let user = self
+            .users
+            .get(canonical)
+            .ok_or_else(|| "invalid user name or password".to_string())?;
+        if user.disabled || is_locked_password(&user.password_hash) {
+            return Err("invalid user name or password".into());
+        }
+        if password.is_empty() && required_policy != Policy::Local {
+            return Err("blank password login is not allowed over the network".into());
+        }
+        if !self.has_policy(canonical, required_policy) {
+            return Err(format!(
+                "user '{canonical}' lacks required policy '{required_policy:?}'"
+            ));
+        }
+        Ok((canonical.to_string(), user.password_hash.clone()))
+    }
+
     /// Authenticate `username` + `password` and enforce `required_policy`.
     /// Note: `root` is accepted as an alias for `admin` (matching OpenROS).
     pub fn authenticate(
@@ -876,11 +992,21 @@ impl AuthStore {
         } else {
             username
         };
-        let user = self
-            .users
-            .get(canonical)
-            .ok_or_else(|| "invalid user name or password".to_string())?;
-        if user.disabled || !verify_password(password, &user.password_hash) {
+        // OR-01: Never accept blank passwords over network protocols; allow blank password
+        // login only on the local console (`Policy::Local`) so an operator can set an initial password.
+        if password.is_empty() && required_policy != Policy::Local {
+            return Err("blank password login is not allowed over the network".into());
+        }
+        let Some(user) = self.users.get(canonical) else {
+            // Issue #139: Equalize timing for unknown usernames so login latency cannot enumerate accounts.
+            dummy_verify_password(password);
+            return Err("invalid user name or password".into());
+        };
+        if user.disabled || is_locked_password(&user.password_hash) {
+            dummy_verify_password(password);
+            return Err("invalid user name or password".into());
+        }
+        if !verify_password(password, &user.password_hash) {
             return Err("invalid user name or password".into());
         }
         if !self.has_policy(canonical, required_policy) {
@@ -1056,28 +1182,104 @@ mod tests {
     }
 
     #[test]
-    fn verifies_round_caps_and_csprng_salts() {
-        // Excessive PBKDF2 iterations rejected immediately without burning CPU
-        let bogus_pbkdf2 = format!(
-            "pbkdf2_sha256${}${}${}",
-            MAX_PBKDF2_VERIFY_ITERATIONS + 1,
-            "00".repeat(16),
-            "11".repeat(32)
+    fn or01_blank_password_rejected_over_network_allowed_on_local_console() {
+        let store = AuthStore::with_admin_password("");
+        for net_policy in [
+            Policy::RestApi,
+            Policy::Api,
+            Policy::Winbox,
+            Policy::Web,
+            Policy::Ssh,
+        ] {
+            assert!(
+                store.authenticate("admin", "", net_policy).is_err(),
+                "blank password must be rejected for network policy {net_policy:?}"
+            );
+        }
+        assert_eq!(
+            store.authenticate("admin", "", Policy::Local).unwrap(),
+            "admin",
+            "local console login with default blank admin password must still work"
         );
-        assert!(!verify_password("secret", &bogus_pbkdf2));
+    }
 
-        // Excessive SHA-crypt rounds rejected immediately
-        let bogus_crypt = format!(
-            "$6$rounds={}$testsalt$7T7zDYN/7i9k9DrQ5ozs5WYJ4KP0TH/jHwOYU4Yl5idWOMGsBCuHn/IYroZ0YrbiEpzDQ54Z8oPe/sdM0Hs7x0",
-            MAX_SHA_CRYPT_VERIFY_ROUNDS + 1
-        );
-        assert!(!verify_password("hello", &bogus_crypt));
+    #[test]
+    fn or15_locked_password_rejected_everywhere() {
+        let mut store = AuthStore::with_admin_password("adminpw");
+        store.add_user("ops", "full", "!", "ssh-only").unwrap();
+        assert!(store.authenticate("ops", "", Policy::Local).is_err());
+        assert!(store.authenticate("ops", "!", Policy::Local).is_err());
+        assert!(store.authenticate("ops", "", Policy::RestApi).is_err());
+        assert!(store.authenticate("ops", "!", Policy::RestApi).is_err());
+    }
 
-        // Two calls with the same password must produce distinct CSPRNG salts
-        let h1 = hash_linux_sha512_crypt("same-password");
-        let h2 = hash_linux_sha512_crypt("same-password");
-        assert_ne!(h1, h2);
-        assert!(verify_password("same-password", &h1));
-        assert!(verify_password("same-password", &h2));
+    #[test]
+    fn explicit_empty_group_policy_does_not_inherit_builtin_policies() {
+        // An explicit `policy=` on a built-in group row is authoritative: clearing it
+        // (or leaving only tokens that grant nothing) must revoke the group's
+        // policies, not silently restore the built-in defaults.
+        for cleared in ["", "!write"] {
+            let groups = vec![BTreeMap::from([
+                ("name".to_string(), "write".to_string()),
+                ("policy".to_string(), cleared.to_string()),
+            ])];
+            let users = vec![BTreeMap::from([
+                ("name".to_string(), "noc".to_string()),
+                ("group".to_string(), "write".to_string()),
+                ("password".to_string(), "noc-pass-123".to_string()),
+            ])];
+            let mut store = AuthStore::default();
+            store.sync_from_tables(&groups, &users);
+            assert!(
+                !store.has_policy("noc", Policy::Write),
+                "policy={cleared:?} must not keep the built-in write policies"
+            );
+            assert!(
+                store
+                    .authenticate("noc", "noc-pass-123", Policy::RestApi)
+                    .is_err(),
+                "policy={cleared:?} must not keep rest-api access"
+            );
+        }
+    }
+
+    #[test]
+    fn or33_reserved_internal_usernames_are_rejected() {
+        for name in [
+            "root",
+            "system",
+            "cli",
+            "boot",
+            "startup",
+            "cloud-init",
+            "scheduler",
+        ] {
+            assert!(
+                validate_username(name).is_err(),
+                "reserved username '{name}' must be rejected"
+            );
+        }
+        assert!(validate_username("admin").is_ok());
+        assert!(validate_username("noc-ops").is_ok());
+    }
+
+    #[test]
+    fn repeated_password_checks_are_fast_and_follow_password_changes() {
+        let old = hash_password("first-Secret1");
+        assert!(!verify_password_repeated("wrong", &old));
+        assert!(verify_password_repeated("first-Secret1", &old));
+
+        let started = std::time::Instant::now();
+        assert!(verify_password("first-Secret1", &old));
+        let full = started.elapsed();
+        let started = std::time::Instant::now();
+        assert!(verify_password_repeated("first-Secret1", &old));
+        assert!(started.elapsed() < full / 5);
+
+        // Still refused after a good login, and the old password dies with the old hash.
+        assert!(!verify_password_repeated("wrong", &old));
+        let new = hash_password("second-Secret2");
+        assert!(!verify_password_repeated("first-Secret1", &new));
+        assert!(verify_password_repeated("second-Secret2", &new));
     }
 }

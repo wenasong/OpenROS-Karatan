@@ -422,6 +422,17 @@ pub fn render_nut_ups_conf(rows: &[BTreeMap<String, String>]) -> String {
             .map(String::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or("ups1");
+        // A section name: anything else could close it or start another line.
+        let name: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
         let port_id = parse_u32_field(r, "port-id", 100);
         let (driver, port) = if let Some(dev) = port_id_to_dev(port_id) {
             ("apcsmart", dev)
@@ -432,7 +443,15 @@ pub fn render_nut_ups_conf(rows: &[BTreeMap<String, String>]) -> String {
         out.push_str(&format!("  driver = {driver}\n"));
         out.push_str(&format!("  port = {port}\n"));
         if let Some(c) = r.get("comment").filter(|s| !s.is_empty()) {
-            out.push_str(&format!("  desc = \"{}\"\n", c.replace('"', "")));
+            // Comments may span lines; `desc` is one quoted line, and `\\` escapes in NUT.
+            // An unescaped `#` is a parse error even inside quotes.
+            let desc: String = c
+                .chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .filter(|ch| !matches!(ch, '"' | '\\'))
+                .collect::<String>()
+                .replace('#', "\\#");
+            out.push_str(&format!("  desc = \"{desc}\"\n"));
         }
         out.push('\n');
     }
@@ -1824,7 +1843,6 @@ pub(crate) fn handle_userman_routers<B: SystemBackend>(
                 .and_then(decode_addr_submsg)
                 .or_else(|| msg.get_text(0x05))
                 .unwrap_or_else(|| "127.0.0.1".into());
-            let is_loopback = matches!(addr.trim(), "127.0.0.1" | "::1" | "localhost");
             row.insert("address".into(), addr);
             row.insert(
                 "protocol".into(),
@@ -1832,15 +1850,7 @@ pub(crate) fn handle_userman_routers<B: SystemBackend>(
             );
             row.insert(
                 "shared-secret".into(),
-                msg.get_text(0x01)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        if is_loopback {
-                            openros_engine::user_manager::local_radius_secret()
-                        } else {
-                            String::new()
-                        }
-                    }),
+                msg.get_text(0x01).unwrap_or_default(),
             );
             row.insert(
                 "coa-port".into(),
@@ -2711,8 +2721,9 @@ fn sync_mosquitto_live(brokers: &[BTreeMap<String, String>]) {
         })
         .map(|b| parse_u32_field(b, "port", 1883))
         .unwrap_or(1883);
+    // OR-42: Bind local Mosquitto listener to loopback and disable anonymous access by default.
     let conf = format!(
-        "listener {local_port} 0.0.0.0\nallow_anonymous true\npersistence true\npersistence_location /rw/var/lib/mosquitto/\nlog_dest file /run/openros-iot-mosquitto.log\n"
+        "listener {local_port} 127.0.0.1\nallow_anonymous false\npersistence true\npersistence_location /rw/var/lib/mosquitto/\nlog_dest file /run/openros-iot-mosquitto.log\n"
     );
     let _ = fs::create_dir_all("/rw/etc/mosquitto");
     let _ = fs::create_dir_all("/rw/var/lib/mosquitto");
@@ -3225,8 +3236,8 @@ fn iface_id_from_name(name: &str, ifaces: &[openros_sys::InterfaceRecord]) -> u3
     }
     ifaces
         .iter()
-        .position(|i| i.name == name)
-        .map(|p| (p + 1) as u32)
+        .find(|i| i.name == name)
+        .map(|i| crate::stable_iface_id(&i.name))
         .unwrap_or(0)
 }
 
@@ -3234,8 +3245,7 @@ fn iface_name_from_id(id: u32, ifaces: &[openros_sys::InterfaceRecord]) -> Strin
     if id == 0 {
         return "all".into();
     }
-    ifaces
-        .get(id.saturating_sub(1) as usize)
+    crate::find_iface_by_id(ifaces, id)
         .map(|i| i.name.clone())
         .unwrap_or_else(|| "all".into())
 }
@@ -3702,5 +3712,32 @@ pub(crate) fn handle_ipv6_nd_settings<B: SystemBackend>(
             base_reply(msg)
         }
         _ => base_reply(msg),
+    }
+}
+
+#[cfg(test)]
+mod nut_conf_tests {
+    use super::*;
+
+    #[test]
+    fn values_cannot_add_lines_to_ups_conf() {
+        let row: BTreeMap<String, String> = [
+            ("name", "u1]\n[u2"),
+            ("comment", "rack \"A\" #1\\\n[evil]\n  driver = x\\"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let out = render_nut_ups_conf(&[row]);
+        assert_eq!(
+            out.lines().filter(|l| l.starts_with('[')).count(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains("[u1---u2]\n"), "{out}");
+        assert!(
+            out.contains("  desc = \"rack A \\#1 [evil]   driver = x\"\n"),
+            "{out}"
+        );
     }
 }

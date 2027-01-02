@@ -1,0 +1,11 @@
+[package]
+name = "openros-pkgsig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "std"] }
+
+[lints]
+workspace = true

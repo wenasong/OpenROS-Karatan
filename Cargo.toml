@@ -18,11 +18,13 @@ members = [
     "crates/openros-proto-rest",
     "crates/openros-proto-winbox",
     "crates/openros-cli",
+    "crates/openros-pkgsig",
     "bin/openrosd",
+    "bin/openros-verify",
 ]
 
 [workspace.package]
-version = "0.8.11"
+version = "0.9.1"
 edition = "2024"
 license = "MIT"
 
@@ -40,6 +42,7 @@ netlink-packet-route = "0.19"
 netlink-packet-utils = "0.5.2"
 num-bigint = "0.4"
 pbkdf2 = { version = "0.12", features = ["simple"] }
+regex = "1"
 rtnetlink = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustyline = "15"
@@ -61,3 +64,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Password hashing and WinBox EC-SRP5 are far too slow unoptimised; this keeps the
+# tests that log in (such as the rights matrix) quick.
+[profile.dev.package]
+sha2 = { opt-level = 3 }
+num-bigint = { opt-level = 3 }
+openros-auth = { opt-level = 3 }

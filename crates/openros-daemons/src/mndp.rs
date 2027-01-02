@@ -290,6 +290,14 @@ pub async fn run_advertiser_and_receiver_per_iface(
                 .map(|ip| ip.to_string())
                 .unwrap_or_else(|| src.ip().to_string());
             let key = format!("{mac_str}|{}", msg.identity);
+            // OR-69: Cap MNDP neighbor table to 1024 entries (prune stale entries first) and
+            // debounce TSV disk flushes to at most once every 5 seconds.
+            if peers.len() >= 1024 && !peers.contains_key(&key) {
+                peers.retain(|_, v| now.saturating_sub(v.last_seen_unix) <= 180);
+                if peers.len() >= 1024 {
+                    continue;
+                }
+            }
             peers.insert(
                 key,
                 NeighborEntry {
@@ -313,11 +321,16 @@ pub async fn run_advertiser_and_receiver_per_iface(
                     last_seen_unix: now,
                 },
             );
-            write_neighbors_tsv(&out_path, &peers);
             events += 1;
-            if let Some(limit) = max_events
-                && events >= limit
-            {
+            let hit_limit = max_events.is_some_and(|limit| events >= limit);
+            static LAST_MNDP_FLUSH: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let prev_flush = LAST_MNDP_FLUSH.load(std::sync::atomic::Ordering::Relaxed);
+            if hit_limit || now.saturating_sub(prev_flush) >= 5 {
+                LAST_MNDP_FLUSH.store(now, std::sync::atomic::Ordering::Relaxed);
+                write_neighbors_tsv(&out_path, &peers);
+            }
+            if hit_limit {
                 break;
             }
         }
@@ -378,6 +391,14 @@ pub async fn run_advertiser_and_receiver(
                 .map(|ip| ip.to_string())
                 .unwrap_or_else(|| src.ip().to_string());
             let key = format!("{mac_str}|{}", msg.identity);
+            // OR-69: Cap MNDP neighbor table to 1024 entries (prune stale entries first) and
+            // debounce TSV disk flushes to at most once every 5 seconds.
+            if peers.len() >= 1024 && !peers.contains_key(&key) {
+                peers.retain(|_, v| now.saturating_sub(v.last_seen_unix) <= 180);
+                if peers.len() >= 1024 {
+                    continue;
+                }
+            }
             peers.insert(
                 key,
                 NeighborEntry {
@@ -401,11 +422,16 @@ pub async fn run_advertiser_and_receiver(
                     last_seen_unix: now,
                 },
             );
-            write_neighbors_tsv(&out_path, &peers);
             events += 1;
-            if let Some(limit) = max_events
-                && events >= limit
-            {
+            let hit_limit = max_events.is_some_and(|limit| events >= limit);
+            static LAST_MNDP_FLUSH: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let prev_flush = LAST_MNDP_FLUSH.load(std::sync::atomic::Ordering::Relaxed);
+            if hit_limit || now.saturating_sub(prev_flush) >= 5 {
+                LAST_MNDP_FLUSH.store(now, std::sync::atomic::Ordering::Relaxed);
+                write_neighbors_tsv(&out_path, &peers);
+            }
+            if hit_limit {
                 break;
             }
         }

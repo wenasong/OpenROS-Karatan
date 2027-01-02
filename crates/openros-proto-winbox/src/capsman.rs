@@ -360,7 +360,7 @@ pub(crate) fn encode_cap_interface<B: SystemBackend>(
     if let Some(br_name) = r.get("datapath.bridge").filter(|s| !s.is_empty())
         && let Some(pos) = os_ifaces.iter().position(|i| i.name == *br_name)
     {
-        o.add_u32(0x8000, (pos + 1) as u32);
+        o.add_u32(0x8000, crate::stable_iface_id(&os_ifaces[pos].name));
     }
     if r.contains_key("datapath.local-forwarding") {
         o.add_bool(0x8005, parse_yes(r, "datapath.local-forwarding", false));
@@ -495,7 +495,7 @@ fn extract_cap_interface_fields<B: SystemBackend>(
         out.insert("datapath".into(), lookup_name_by_id(&dps, did));
     }
     if let Some(br_id) = msg.get_u32(0x8000)
-        && let Some(br) = os_ifaces.get(br_id.saturating_sub(1) as usize)
+        && let Some(br) = crate::find_iface_by_id(&os_ifaces, br_id)
     {
         out.insert("datapath.bridge".into(), br.name.clone());
     }
@@ -1200,7 +1200,7 @@ pub(crate) fn handle_configurations<B: SystemBackend>(
                     if let Some(br) = r.get("datapath.bridge").filter(|s| !s.is_empty())
                         && let Some(pos) = os_ifaces.iter().position(|x| x.name == *br)
                     {
-                        o.add_u32(0x8000, (pos + 1) as u32);
+                        o.add_u32(0x8000, crate::stable_iface_id(&os_ifaces[pos].name));
                     }
                     if let Some(pp) = r.get("security.passphrase").filter(|s| !s.is_empty()) {
                         o.add_string(0x2004, pp);
@@ -1262,7 +1262,7 @@ pub(crate) fn handle_configurations<B: SystemBackend>(
                 row.insert("security".into(), lookup_name_by_id(&secs, id));
             }
             if let Some(br_id) = msg.get_u32(0x8000)
-                && let Some(br) = os_ifaces.get(br_id.saturating_sub(1) as usize)
+                && let Some(br) = crate::find_iface_by_id(&os_ifaces, br_id)
             {
                 row.insert("datapath.bridge".into(), br.name.clone());
             }
@@ -1505,7 +1505,7 @@ pub(crate) fn handle_datapaths<B: SystemBackend>(
                     if let Some(br) = r.get("bridge").filter(|s| !s.is_empty())
                         && let Some(pos) = ifaces.iter().position(|x| x.name == *br)
                     {
-                        o.add_u32(0x8000, (pos + 1) as u32);
+                        o.add_u32(0x8000, crate::stable_iface_id(&ifaces[pos].name));
                     }
                     if let Some(bc) = r.get("bridge-cost").and_then(|s| s.parse().ok()) {
                         o.add_u32(0x8001, bc);
@@ -1560,7 +1560,7 @@ pub(crate) fn handle_datapaths<B: SystemBackend>(
                 row.insert("l2mtu".into(), v.to_string());
             }
             if let Some(br_id) = msg.get_u32(0x8000)
-                && let Some(br) = ifaces.get(br_id.saturating_sub(1) as usize)
+                && let Some(br) = crate::find_iface_by_id(&ifaces, br_id)
             {
                 row.insert("bridge".into(), br.name.clone());
             }

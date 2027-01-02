@@ -197,23 +197,18 @@ pub fn make_validator(username: &str, password: &str, salt: &[u8]) -> [u8; 33] {
     out
 }
 
-/// Fill `out` with cryptographic random bytes from `/dev/urandom` (with time/hash fallback).
+/// Fill `out` with cryptographic random bytes from the OS CSPRNG (`getrandom(2)`).
+/// Fails hard rather than falling back to a predictable time-based seed (Issue #137).
 pub fn fill_random(out: &mut [u8]) {
+    if getrandom::getrandom(out).is_ok() {
+        return;
+    }
     if let Ok(mut f) = File::open("/dev/urandom")
         && f.read_exact(out).is_ok()
     {
         return;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut seed = Sha256::digest(nanos.to_le_bytes()).to_vec();
-    for chunk in out.chunks_mut(32) {
-        let take = chunk.len().min(seed.len());
-        chunk[..take].copy_from_slice(&seed[..take]);
-        seed = Sha256::digest(&seed).to_vec();
-    }
+    panic!("OS cryptographic RNG unavailable (getrandom and /dev/urandom failed)");
 }
 
 fn hex_encode_lower(bytes: &[u8]) -> String {

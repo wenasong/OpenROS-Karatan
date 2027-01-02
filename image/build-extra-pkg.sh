@@ -35,7 +35,20 @@ esac
 # Sanitize description so it never contains newlines or unescaped quotes
 SAFE_DESC="$(printf '%s' "$PKG_DESC" | tr '\r\n' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g')"
 
+OUT_FILE="$OUT/${PKG_NAME}-${PKG_VERSION}-x86_64.orospkg"
+
 mkdir -p "$OUT"
+# A package left over from an earlier run must not pass for the result of this one.
+rm -f "$OUT_FILE"
+
+# The router only installs packages signed with the key built into its image, so
+# use the same key as image/build.sh: OPENROS_PKG_SIGN_KEY, else the cached key.
+PKG_SIGN_KEY="${OPENROS_PKG_SIGN_KEY:-${OPENROS_RUST_CACHE:-$HOME/.cache/openros-rust}/pkg-signing.key}"
+if [ ! -f "$PKG_SIGN_KEY" ]; then
+    echo "ERROR: package signing key '$PKG_SIGN_KEY' not found; run image/build.sh first or set OPENROS_PKG_SIGN_KEY" >&2
+    exit 1
+fi
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
@@ -49,7 +62,8 @@ BUILD_TIME=$(date -u +%s)
 DESCRIPTION="${SAFE_DESC}"
 EOF
 (cd "$STAGE" && sha256sum "${PKG_NAME}.sqfs" manifest.env > SHA256SUMS)
+openssl pkeyutl -sign -inkey "$PKG_SIGN_KEY" -rawin \
+    -in "$STAGE/SHA256SUMS" -out "$STAGE/SHA256SUMS.sig"
 
-OUT_FILE="$OUT/${PKG_NAME}-${PKG_VERSION}-x86_64.orospkg"
-tar -cf "$OUT_FILE" -C "$STAGE" manifest.env SHA256SUMS "${PKG_NAME}.sqfs"
+tar -cf "$OUT_FILE" -C "$STAGE" manifest.env SHA256SUMS SHA256SUMS.sig "${PKG_NAME}.sqfs"
 echo "Built extra package: $OUT_FILE ($(du -h "$OUT_FILE" | awk '{print $1}'))"

@@ -1222,11 +1222,15 @@ fn drive_m2_pins(
     }
 }
 
+/// OR-64: Hard cap for M.2 power reset-pulse and settle delays so a huge value can never
+/// stall management or hang boot indefinitely.
+pub const MAX_M2_POWER_DELAY_MS: u64 = 5_000;
+
 fn apply_m2_power_state(cfg: &M2PowerConfig, power_on: bool) -> Result<M2PowerReport, String> {
     let addr = cfg.validate()?;
-    let reset_pulse_ms = cfg.reset_pulse_ms.min(MAX_M2_RESET_PULSE_MS);
-    let settle_ms = cfg.settle_ms.min(MAX_M2_SETTLE_MS);
     let mut steps = Vec::new();
+    let reset_pulse_ms = cfg.reset_pulse_ms.min(MAX_M2_POWER_DELAY_MS);
+    let settle_ms = cfg.settle_ms.min(MAX_M2_POWER_DELAY_MS);
 
     if power_on && reset_pulse_ms > 0 {
         drive_m2_pins(cfg, addr, false, &mut steps)?;

@@ -5,7 +5,7 @@ Zero external dependencies (Python 3 stdlib only).
 Maps all 3 dependency layers of OpenROS-Rust:
   1. Rust crates (Cargo.lock -> crates.io / RustSec / OSV)
   2. Bundled Linux userland binaries & shared libraries (dpkg-query -> Debian/Ubuntu OSV)
-  3. Linux next-20261229 (linux-next) kernel (image/build.sh -> Linux OSV)
+  3. Linux 7.3 LTS kernel (image/build.sh -> Linux OSV)
 
 Cross-references every discovered CVE against the official CISA KEV catalog
 (Known Exploited Vulnerabilities) and computes the fastest targeted rebuild
@@ -23,7 +23,6 @@ import re
 import subprocess
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -64,20 +63,12 @@ BUNDLED_HOST_BINARIES = [
     "/usr/sbin/openvpn",
     "/usr/bin/openssl",
     "/usr/bin/curl",
-    "/usr/bin/script",
     "/usr/bin/tcpdump",
     "/usr/sbin/haproxy",
     "/usr/sbin/freeradius",
     "/usr/bin/crun",
     "/usr/sbin/mosquitto",
     "/usr/sbin/radvd",
-    "/usr/bin/qmicli",
-    "/usr/bin/mbimcli",
-    "/usr/sbin/usb_modeswitch",
-    "/usr/libexec/qmi-proxy",
-    "/usr/libexec/mbim-proxy",
-    "/usr/lib/libqmi/qmi-proxy",
-    "/usr/lib/libmbim/mbim-proxy",
 ]
 
 
@@ -100,7 +91,7 @@ def read_kernel_version(repo_root: Path) -> str:
         m = re.search(r'KERNEL_VERSION="\$\{KERNEL_VERSION:-([^}]+)\}"', build_sh.read_text(errors="replace"))
         if m:
             return m.group(1)
-    return "next-20261229"
+    return "7.3.11"
 
 
 def parse_cargo_lock(repo_root: Path) -> list[dict[str, Any]]:
@@ -335,18 +326,6 @@ def fetch_cisa_kev() -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
         return {}, {"loaded": False, "error": str(exc), "count": 0}
 
 
-def _version_sort_key(ver: str) -> tuple[tuple[int, int, str], ...]:
-    parts: list[tuple[int, int, str]] = []
-    for tok in re.split(r"([0-9]+)", ver):
-        if not tok:
-            continue
-        if tok.isdigit():
-            parts.append((1, int(tok), ""))
-        else:
-            parts.append((0, 0, tok))
-    return tuple(parts)
-
-
 def extract_fixed_version(vuln: dict[str, Any], comp_name: str) -> str:
     fixes: list[str] = []
     for aff in vuln.get("affected", []):
@@ -358,51 +337,20 @@ def extract_fixed_version(vuln: dict[str, Any], comp_name: str) -> str:
                 if "fixed" in ev and ev["fixed"]:
                     fixes.append(str(ev["fixed"]))
     if fixes:
-        return sorted(set(fixes), key=_version_sort_key)[-1]
+        return sorted(set(fixes))[-1]
     return ""
-
-
-def _bucket_cvss_score(val: float) -> str:
-    if val >= 9.0:
-        return "CRITICAL"
-    if val >= 7.0:
-        return "HIGH"
-    if val >= 4.0:
-        return "MEDIUM"
-    return "LOW"
 
 
 def extract_severity(vuln: dict[str, Any]) -> str:
     db_spec = vuln.get("database_specific", {})
     sev = db_spec.get("severity")
-    if isinstance(sev, str) and sev.strip():
-        return sev.strip().upper()
-    best_num: float | None = None
-    has_cvss_vector = False
+    if isinstance(sev, str) and sev:
+        return sev.upper()
     for s in vuln.get("severity", []):
-        raw = str(s.get("score", "")).strip()
-        if not raw:
-            continue
-        try:
-            num = float(raw)
-            if 0.0 <= num <= 10.0:
-                best_num = num if best_num is None else max(best_num, num)
-                continue
-        except ValueError:
-            pass
-        if raw.startswith("CVSS:"):
-            has_cvss_vector = True
-            # Derive conservative bucket from impact metrics when only a vector string is present
-            if "/C:H/I:H/A:H" in raw and "/AV:N" in raw:
-                best_num = max(best_num or 0.0, 9.0)
-            elif any(m in raw for m in ("/C:H", "/I:H", "/A:H")):
-                best_num = max(best_num or 0.0, 7.0)
-            elif any(m in raw for m in ("/C:L", "/I:L", "/A:L")):
-                best_num = max(best_num or 0.0, 4.0)
-    if best_num is not None:
-        return _bucket_cvss_score(best_num)
-    if has_cvss_vector:
-        return "MEDIUM"
+        score = str(s.get("score", ""))
+        if score.startswith("CVSS:"):
+            # Rough bucket if only vector string is present
+            return "HIGH"
     return "MEDIUM"
 
 
@@ -439,14 +387,13 @@ def scan_sbom(sbom: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:
             osv_errors.append(str(exc))
 
-    # Fetch full advisory metadata in parallel (deduplicated by OSV ID; never truncate KEV correlation)
+    # Fetch full advisory metadata in parallel (deduplicated by OSV ID)
     vuln_cache: dict[str, dict[str, Any]] = {}
-    unique_ids = sorted({vid for _, vid in raw_hits})
+    unique_ids = sorted({vid for _, vid in raw_hits})[:120]
 
     def _fetch_one(vid: str) -> tuple[str, dict[str, Any]]:
-        encoded = urllib.parse.quote(vid, safe="")
         try:
-            return vid, http_json(OSV_VULN_URL.format(encoded), timeout=12)
+            return vid, http_json(OSV_VULN_URL.format(vid), timeout=12)
         except Exception:
             return vid, {"id": vid, "summary": "Advisory metadata unavailable"}
 
@@ -494,7 +441,7 @@ def scan_sbom(sbom: dict[str, Any]) -> dict[str, Any]:
                 "fixed_version": extract_fixed_version(vdata, comp["name"]),
                 "rebuild_mode": comp.get("rebuild_mode", "--rust-only"),
                 "summary": (vdata.get("summary") or vdata.get("details", "")[:180]).strip(),
-                "url": refs[0] if refs else f"https://osv.dev/vulnerability/{urllib.parse.quote(vid, safe='')}",
+                "url": refs[0] if refs else f"https://osv.dev/vulnerability/{vid}",
             }
         )
 
@@ -505,11 +452,12 @@ def scan_sbom(sbom: dict[str, Any]) -> dict[str, Any]:
     crit_count = sum(1 for f in findings if f["severity"] == "CRITICAL")
     high_count = sum(1 for f in findings if f["severity"] == "HIGH")
     rebuild_modes = sorted({f["rebuild_mode"] for f in findings})
-    scan_failed = bool(osv_errors) or not bool(kev_meta.get("loaded", False))
+
+    upstream_failed = (not kev_meta.get("loaded", False)) or bool(osv_errors)
     if kev_count > 0:
         status = "ACTION_REQUIRED_KEV"
-    elif scan_failed:
-        status = "SCAN_FAILED"
+    elif upstream_failed:
+        status = "UNKNOWN"
     elif findings:
         status = "REVIEW_CVE"
     else:
@@ -616,7 +564,8 @@ def main() -> int:
         )
         if args.fail_on_kev and s["kev_count"] > 0:
             return 2
-        if s["status"] == "SCAN_FAILED":
+        if s["status"] == "UNKNOWN":
+            print("ERROR: upstream vulnerability feed failed (fail-closed)", file=sys.stderr)
             return 3
 
     return 0

@@ -4,12 +4,13 @@ Thank you for helping keep **OpenROS-Rust** secure! We deeply appreciate the res
 
 ## Supported Versions
 
-Security fixes are shipped on the latest `0.8.x` release line:
+Security fixes follow the official [Release, Channel & LTS Policy](RELEASE_POLICY.md):
 
-| Version | Supported |
-| :--- | :---: |
-| `0.8.x` (latest) | Yes |
-| `< 0.8.0` | No — please upgrade |
+| Version / Channel | Status | Security Support |
+| :--- | :--- | :--- |
+| `0.9.x` (`stable`, current baseline) | Active | Yes — security & stabilization patches until `v1.0.0 LTS` + 3 months overlap |
+| `1.0.x` (`long-term` LTS, planned) | Upcoming | Yes — 18 months Active LTS + 6 months Security-Only (24 months total) |
+| `< 0.9.0` (`0.8.x` and earlier) | EOL | No — please upgrade to `0.9.x` |
 
 ## Reporting a Vulnerability
 

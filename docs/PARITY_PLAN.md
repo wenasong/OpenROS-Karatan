@@ -21,7 +21,7 @@ Rencana implementasi terstruktur untuk membawa **OpenROS-Rust** dari kondisi pas
 
 **Tujuan:** Menutup seluruh gap antara config-rendered dan eksekusi kernel nyata pada fitur Tier 1–4.
 
-1. **Upgrade `image/kernel.config` (Linux 7.3.1)**
+1. **Upgrade `image/kernel.config` (Linux 7.3.11)**
    - Aktifkan: `CONFIG_PPP=y`, `CONFIG_PPPOE=y`, `CONFIG_PPP_ASYNC=y`, `CONFIG_PPP_MPPE=y`, `CONFIG_NET_IPGRE=y`, `CONFIG_NET_IPGRE_DEMUX=y`, `CONFIG_NET_IPIP=y`, `CONFIG_INET_ESP=y`, `CONFIG_INET_AH=y`, `CONFIG_INET6_ESP=y`, `CONFIG_XFRM_INTERFACE=y`, `CONFIG_NF_FLOW_TABLE_INET=y`, `CONFIG_NF_CONNTRACK_PROCFS=y`, `CONFIG_IFB=y`, `CONFIG_NET_CLS_U32=y`, `CONFIG_NET_CLS_FW=y`, `CONFIG_NET_ACT_MIRRED=y`.
 2. **IPsec Live (`strongSwan charon`) & PPPoE Live (`pppd`)**
    - Bundel `charon` (`strongswan-charon` + plugin minimal AES-GCM/SHA2/Curve25519/vici) dan jalankan di `/sbin/init`.

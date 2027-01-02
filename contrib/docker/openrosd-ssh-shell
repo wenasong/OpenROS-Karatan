@@ -1,0 +1,25 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME="${HOME:-/tmp}"
+export TERM="${TERM:-xterm-256color}"
+export OPENROS_CONFIG=/rw/etc/openros/config.json
+export OPENROS_IPC_SOCKET=/run/openrosd.sock
+if [ "$1" = "-c" ] && [ -n "$2" ]; then
+    case "$2" in
+        /usr/libexec/sftp-server|/usr/lib/openssh/sftp-server|/usr/lib/sftp-server|internal-sftp)
+            # Accounts without the write policy get a read-only server. Any failure to ask the
+            # daemon counts as no.
+            if /bin/openrosd may-write </dev/null >/dev/null 2>&1; then
+                exec /usr/lib/sftp-server -d /rw/files
+            fi
+            exec /usr/lib/sftp-server -R -d /rw/files
+            ;;
+        scp\ *|/usr/bin/scp\ *)
+            # `scp -S`/`-o` can start any program, as in the appliance image.
+            echo "error: legacy scp is disabled for security; use sftp, WinBox Files, or WebFig Files" >&2
+            exit 1
+            ;;
+    esac
+    exec /bin/openrosd exec "$2"
+fi
+exec /bin/openrosd cli

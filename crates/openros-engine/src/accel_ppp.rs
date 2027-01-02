@@ -17,7 +17,10 @@ use std::process::Command;
 
 use openros_sys::StateSnapshot;
 
-use crate::{PppActiveSession, kill_pid_file, resolve_ppp_profile_network, spawn_reaped_daemon};
+use crate::{
+    PppActiveSession, kill_pid_file, resolve_ppp_profile_network, spawn_reaped_daemon,
+    write_secret_file,
+};
 
 pub const ACCEL_PPPD_BIN: &str = "/usr/sbin/accel-pppd";
 pub const ACCEL_CMD_BIN: &str = "/usr/bin/accel-cmd";
@@ -72,6 +75,29 @@ pub fn convert_ros_rate_to_accel_kbps(raw: &str) -> Option<String> {
     Some(format!("{down_kbps}/{up_kbps}"))
 }
 
+/// Why an account cannot be written to a PPP or RADIUS account file.
+pub(crate) fn account_problem(name: &str, password: &str) -> Option<&'static str> {
+    if password.is_empty() {
+        // Readers take the next column for the password, or accept any password at all.
+        Some("it has no password")
+    } else if name.chars().chain(password.chars()).any(char::is_control) {
+        Some("its name or password has a control character")
+    } else if name.len() + password.len() > 1024 {
+        Some("its name and password are too long")
+    } else {
+        None
+    }
+}
+
+/// A column of `accel-chap-secrets`, quoted the way accel-ppp reads it back when needed.
+fn chap_column(value: &str) -> String {
+    if crate::is_ppp_word(value) {
+        value.to_string()
+    } else {
+        crate::ppp_quote(value)
+    }
+}
+
 /// Render `/etc/ppp/accel-chap-secrets` for local `/ppp/secret` accounts with per-user IP & rate-limit.
 pub fn render_accel_chap_secrets(snap: &StateSnapshot) -> String {
     let tables = &snap.generic_tables;
@@ -93,6 +119,11 @@ pub fn render_accel_chap_secrets(snap: &StateSnapshot) -> String {
             continue;
         };
         let pass = s.get("password").map(String::as_str).unwrap_or("");
+        // The pppd account file warns about these.
+        if account_problem(user, pass).is_some() {
+            continue;
+        }
+        let (user, pass) = (chap_column(user), chap_column(pass));
         let remote_raw = s
             .get("remote-address")
             .map(String::as_str)
@@ -128,6 +159,67 @@ pub fn render_accel_chap_secrets(snap: &StateSnapshot) -> String {
         }
     }
     out
+}
+
+fn is_local_server(address: &str) -> bool {
+    address == "localhost"
+        || address
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// CoA/Disconnect settings derived from the RADIUS servers in use.
+struct CoaSettings<'a> {
+    /// Address and secret for `dae-server`; `None` leaves the listener unconfigured.
+    listen: Option<(Ipv4Addr, &'a str)>,
+    /// Sources for `dae-allowed`. Never empty: accel-ppp lifts the restriction for an empty list.
+    allowed: Vec<Ipv4Addr>,
+}
+
+/// Remote servers need the listener on every address, limited to their IPv4 addresses; the
+/// socket is opened only when accel-ppp starts, so it must not depend on the current routes.
+/// Host names are not resolved here. With only local servers it stays on loopback.
+fn coa_settings(servers: &[(String, String, u16, u16)]) -> CoaSettings<'_> {
+    let closed = CoaSettings {
+        listen: None,
+        allowed: vec![Ipv4Addr::LOCALHOST],
+    };
+    if servers.iter().all(|s| is_local_server(&s.0)) {
+        let secret = servers
+            .first()
+            .map(|s| s.1.as_str())
+            .filter(|s| !s.trim().is_empty());
+        return CoaSettings {
+            listen: secret.map(|s| (Ipv4Addr::LOCALHOST, s)),
+            ..closed
+        };
+    }
+    let mut secret = None;
+    let mut allowed = Vec::new();
+    for (address, sec, ..) in servers.iter().filter(|s| !is_local_server(&s.0)) {
+        match address.parse::<Ipv4Addr>() {
+            Ok(ip) if !ip.is_unspecified() && !sec.trim().is_empty() => {
+                secret.get_or_insert(sec.as_str());
+                if !allowed.contains(&ip) {
+                    allowed.push(ip);
+                }
+            }
+            _ => {}
+        }
+    }
+    match secret {
+        Some(secret) => CoaSettings {
+            listen: Some((Ipv4Addr::UNSPECIFIED, secret)),
+            allowed,
+        },
+        None => closed,
+    }
+}
+
+/// accel-ppp opens the CoA socket only at start, so a reload cannot widen or create it.
+fn coa_needs_restart(running_conf: &str, new_conf: &str) -> bool {
+    let open = |conf: &str| conf.contains("\ndae-server=0.0.0.0:");
+    open(new_conf) && !open(running_conf)
 }
 
 /// Render complete `/etc/accel-ppp.conf` from OpenROS-Rust configuration state.
@@ -182,15 +274,18 @@ pub fn render_accel_ppp_conf(snap: &StateSnapshot) -> String {
             }
         }
     }
+    // The local User Manager with a generated secret never sends CoA, so none is accepted.
+    let mut generated_secret = false;
     if use_radius && rad_servers.is_empty() {
-        let um_secret = tables
+        // OR-63: Never fall back to a hardcoded public RADIUS/CoA secret.
+        let routers = tables
             .get(crate::user_manager::UM_ROUTERS)
-            .and_then(|v| v.first())
-            .and_then(|r| r.get("shared-secret"))
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(crate::user_manager::local_radius_secret);
-        rad_servers.push(("127.0.0.1".into(), um_secret, 1812, 1813));
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        generated_secret = crate::user_manager::localhost_router_secret(routers).is_none();
+        if let Some(secret) = crate::user_manager::local_radius_secret(routers) {
+            rad_servers.push(("127.0.0.1".into(), secret, 1812, 1813));
+        }
     }
     let radius_active = use_radius;
 
@@ -388,17 +483,23 @@ pub fn render_accel_ppp_conf(snap: &StateSnapshot) -> String {
                 "server={addr},{sec},auth-port={ap},acct-port={cp},req-limit=50,fail-timeout=0,max-fail=10,weight=1\n"
             ));
         }
-        // [T-08] Only open DAE/CoA UDP:3799 when an explicit non-empty secret is configured
-        if let Some((_, sec, _, _)) = rad_servers.first()
-            && !sec.trim().is_empty()
-        {
-            conf.push_str(&format!("dae-server=0.0.0.0:3799,{sec}\n"));
+        // [T-08] & OR-63: Only open DAE/CoA UDP:3799 when an explicit non-empty secret is configured
+        let coa = coa_settings(&rad_servers);
+        if !generated_secret && let Some((ip, sec)) = coa.listen {
+            conf.push_str(&format!("dae-server={ip}:3799,{sec}\n"));
         }
+        // Written even without `dae-server`: a reload keeps an already open socket.
+        let allowed: Vec<String> = coa.allowed.iter().map(Ipv4Addr::to_string).collect();
+        conf.push_str(&format!("dae-allowed={}\n", allowed.join(",")));
         conf.push_str(&format!("acct-interim-interval={interim_secs}\n"));
         conf.push_str("verbose=1\n");
+    } else {
+        // A reload keeps the radius module loaded, so its CoA source list stays limited and
+        // CoA returns without a restart. The section is ignored when the module is not loaded.
+        conf.push_str("\n[radius]\ndae-allowed=127.0.0.1\n");
     }
 
-    // Kernel HTB + Police + FQ-CoDel shaper (all built into OpenROS Linux next-20261229!)
+    // Kernel HTB + Police + FQ-CoDel shaper (all built into OpenROS Linux 7.3.1!)
     conf.push_str("\n[shaper]\n");
     conf.push_str("vendor=Mikrotik\n");
     conf.push_str("attr=Mikrotik-Rate-Limit\n");
@@ -427,6 +528,32 @@ pub fn render_accel_ppp_conf(snap: &StateSnapshot) -> String {
     conf
 }
 
+/// The configuration as rendered from `snap` with every shared secret hidden.
+pub fn config_without_secrets(mut snap: StateSnapshot) -> String {
+    crate::mask_secret_values(&mut snap.generic_tables);
+    // The lines are masked too, so that a secret which is not a table value stays hidden.
+    mask_conf_secrets(&render_accel_ppp_conf(&snap))
+}
+
+/// Hide the shared secrets of the `server=` and `dae-server=` lines.
+fn mask_conf_secrets(conf: &str) -> String {
+    let mask = |line: &str| {
+        if let Some((address, _)) = line
+            .strip_prefix("dae-server=")
+            .and_then(|v| v.split_once(','))
+        {
+            return format!("dae-server={address},***");
+        }
+        if let Some((address, rest)) = line.strip_prefix("server=").and_then(|v| v.split_once(','))
+        {
+            let options = rest.find(",auth-port=").map_or("", |i| &rest[i..]);
+            return format!("server={address},***{options}");
+        }
+        line.to_string()
+    };
+    conf.lines().map(|l| mask(l) + "\n").collect()
+}
+
 /// Apply Accel-PPP configuration and start/reload/stop `accel-pppd` when installed.
 /// Returns `Ok(true)` if Accel-PPP handled PPPoE Servers, or `Ok(false)` if binary is not installed.
 pub fn apply_accel_ppp(snap: &StateSnapshot) -> Result<bool, String> {
@@ -449,15 +576,19 @@ pub fn apply_accel_ppp(snap: &StateSnapshot) -> Result<bool, String> {
     let _ = std::fs::create_dir_all("/etc/ppp");
 
     let chap_txt = render_accel_chap_secrets(snap);
-    let _ = std::fs::write(ACCEL_CHAP_PATH, &chap_txt);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(ACCEL_CHAP_PATH, std::fs::Permissions::from_mode(0o600));
-    }
+    let _ = write_secret_file(ACCEL_CHAP_PATH, &chap_txt);
 
     let conf_txt = render_accel_ppp_conf(snap);
-    std::fs::write(ACCEL_CONF_PATH, &conf_txt)
+    if is_accel_running()
+        && std::fs::read_to_string(ACCEL_CONF_PATH)
+            .is_ok_and(|running| coa_needs_restart(&running, &conf_txt))
+    {
+        // Restarting drops every PPPoE session, so it is left to the operator.
+        eprintln!(
+            "accel-ppp: CoA/Disconnect from external RADIUS servers needs accel-ppp restarted"
+        );
+    }
+    write_secret_file(ACCEL_CONF_PATH, &conf_txt)
         .map_err(|e| format!("failed to write {ACCEL_CONF_PATH}: {e}"))?;
 
     if enabled_servers == 0 {
@@ -679,6 +810,60 @@ mod tests {
     use openros_sys::{IpPoolRecord, MockBackend, SystemBackend};
 
     #[test]
+    fn local_user_manager_and_accel_share_a_generated_secret() {
+        let mut snap = openros_sys::MockBackend::new().snapshot();
+        let aaa = BTreeMap::from([("use-radius".to_string(), "yes".to_string())]);
+        snap.generic_tables.insert("ppp/aaa".into(), vec![aaa]);
+        let conf = render_accel_ppp_conf(&snap);
+        let secret = crate::user_manager::local_radius_secret(&[]).unwrap();
+        assert_eq!(secret.len(), 48);
+        assert!(
+            conf.contains(&format!("server=127.0.0.1,{secret},")),
+            "{conf}"
+        );
+        let clients = crate::user_manager::render_freeradius_clients(&[]);
+        assert!(
+            clients.contains(&format!("secret = \"{secret}\"")),
+            "{clients}"
+        );
+        assert!(!conf.contains("openros-radius-secret") && !conf.contains("dae-server="));
+    }
+
+    #[test]
+    fn coa_is_limited_to_remote_ipv4_servers() {
+        let server = |a: &str, s: &str| (a.to_string(), s.to_string(), 1812, 1813);
+        let ip = |a: &str| a.parse::<Ipv4Addr>().unwrap();
+        let mixed = [
+            server("127.0.0.1", "local"),
+            server("radius.example.net", "by-name"),
+            server("203.0.113.5", "first"),
+            server("198.51.100.9", "second"),
+            server("203.0.113.5", "first"),
+        ];
+        let coa = coa_settings(&mixed);
+        assert_eq!(coa.listen, Some((Ipv4Addr::UNSPECIFIED, "first")));
+        assert_eq!(coa.allowed, [ip("203.0.113.5"), ip("198.51.100.9")]);
+
+        // A host name is neither resolved nor turned into an empty allow list.
+        let named = coa_settings(&mixed[1..2]);
+        assert_eq!(named.listen, None);
+        assert_eq!(named.allowed, [Ipv4Addr::LOCALHOST]);
+
+        let local = coa_settings(&mixed[..1]);
+        assert_eq!(local.listen, Some((Ipv4Addr::LOCALHOST, "local")));
+        assert_eq!(local.allowed, [Ipv4Addr::LOCALHOST]);
+    }
+
+    #[test]
+    fn a_newly_opened_coa_listener_needs_a_restart() {
+        let conf = "[radius]\nserver=203.0.113.5,s,3cret,auth-port=1812\n\
+                    dae-server=0.0.0.0:3799,s,3cret\ndae-allowed=203.0.113.5\n";
+        assert!(coa_needs_restart("[radius]\n", conf));
+        assert!(!coa_needs_restart(conf, conf));
+        assert!(!coa_needs_restart(conf, "[radius]\n"));
+    }
+
+    #[test]
     fn renders_accel_ppp_conf_with_pools_radius_shaper_and_chap_secrets() {
         let mut snap = MockBackend::new().snapshot();
         snap.identity = "BRAS-ID-1".into();
@@ -719,6 +904,17 @@ mod tests {
         aaa.insert("use-radius".into(), "yes".into());
         snap.generic_tables.insert("ppp/aaa".into(), vec![aaa]);
 
+        // OR-63: Without an explicit RADIUS secret, CoA/DAE must stay closed (no public default secret).
+        let conf_no_secret = render_accel_ppp_conf(&snap);
+        assert!(!conf_no_secret.contains("dae-server="));
+        assert!(!conf_no_secret.contains("openros-radius-secret"));
+
+        let mut rad = BTreeMap::new();
+        rad.insert("address".into(), "127.0.0.1".into());
+        rad.insert("secret".into(), "super-secret-coa".into());
+        rad.insert("service".into(), "ppp".into());
+        snap.generic_tables.insert("radius".into(), vec![rad]);
+
         let conf = render_accel_ppp_conf(&snap);
         assert!(conf.contains("ac-name=BRAS-ID-1"));
         assert!(conf.contains("service-name=isp-fiber"));
@@ -727,12 +923,23 @@ mod tests {
         assert!(conf.contains("gw-ip-address=100.64.0.1"));
         assert!(conf.contains("100.64.0.2-254,name=pppoe-pool"));
         assert!(conf.contains("radius\n"));
-        assert!(conf.contains("dae-server=0.0.0.0:3799"));
+        assert!(conf.contains("dae-server=127.0.0.1:3799,super-secret-coa"));
         assert!(conf.contains("vendor=Mikrotik") && conf.contains("attr=Mikrotik-Rate-Limit"));
         assert!(conf.contains("down-limiter=htb") && conf.contains("up-limiter=police"));
 
         let chap = render_accel_chap_secrets(&snap);
         assert!(chap.contains("cust01 * pass01 * 50000/20000"));
+    }
+
+    #[test]
+    fn coa_stays_limited_when_radius_is_turned_off() {
+        let snap = openros_sys::MockBackend::new().snapshot();
+        let conf = render_accel_ppp_conf(&snap);
+        assert!(
+            conf.contains("\n[radius]\ndae-allowed=127.0.0.1\n"),
+            "{conf}"
+        );
+        assert!(!conf.contains("\nradius\n") && !conf.contains("dae-server="));
     }
 
     #[test]
@@ -752,5 +959,40 @@ mod tests {
         assert_eq!(sessions[0].started_epoch, 100_000 - 3723);
         assert_eq!(sessions[1].name, "siti");
         assert_eq!(sessions[1].started_epoch, 100_000 - 86_410);
+    }
+
+    #[test]
+    fn accounts_without_a_usable_password_are_not_written_and_others_are_quoted() {
+        let row = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let accounts = [
+            ("empty", ""),
+            ("line", "x\ny * z"),
+            ("my user", "p\"q \\r"),
+            ("plain", "secret"),
+        ];
+        let rows: Vec<_> = accounts
+            .iter()
+            .map(|(n, p)| row(&[("name", n), ("password", p)]))
+            .collect();
+        let mut snap = openros_sys::MockBackend::new().snapshot();
+        snap.generic_tables
+            .insert("ppp/secret".into(), rows.clone());
+
+        let chap = render_accel_chap_secrets(&snap);
+        let lines: Vec<_> = chap.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            lines,
+            ["\"my user\" * \"p\\\"q \\\\r\" *", "plain * secret *"]
+        );
+
+        let radius = crate::user_manager::render_freeradius_users(&rows, &[], &[], &[], &[]);
+        assert!(!radius.contains("empty"));
+        assert!(radius.contains("\"my user\" Cleartext-Password := \"p\\\"q \\\\r\""));
+        assert!(radius.contains("plain Cleartext-Password := \"secret\""));
     }
 }

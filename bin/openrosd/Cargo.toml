@@ -30,3 +30,7 @@ tokio = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+num-bigint = { workspace = true }
+sha2 = { workspace = true }

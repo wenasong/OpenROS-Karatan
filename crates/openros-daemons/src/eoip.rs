@@ -209,16 +209,16 @@ impl EoipTunnelState {
     }
 
     pub fn record_rx(&mut self, bytes: usize, now: Instant) {
-        self.rx_packets += 1;
-        self.rx_bytes += bytes as u64;
+        self.rx_packets = self.rx_packets.saturating_add(1);
+        self.rx_bytes = self.rx_bytes.saturating_add(bytes as u64);
         self.missed_keepalives = 0;
         self.last_rx = Some(now);
         self.running = true;
     }
 
     pub fn record_tx(&mut self, bytes: usize) {
-        self.tx_packets += 1;
-        self.tx_bytes += bytes as u64;
+        self.tx_packets = self.tx_packets.saturating_add(1);
+        self.tx_bytes = self.tx_bytes.saturating_add(bytes as u64);
     }
 
     /// Advance keepalive state by one interval tick. Returns `true` if a keepalive probe should be sent.
@@ -291,5 +291,27 @@ mod tests {
         assert!(st.running);
         st.on_keepalive_tick(t1 + Duration::from_secs(15));
         assert!(!st.running);
+    }
+
+    #[test]
+    fn counters_saturate_instead_of_wrapping() {
+        let mut st = EoipTunnelState::new(
+            "eoip1",
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)),
+            10,
+            0,
+            None,
+        )
+        .unwrap();
+        st.rx_packets = u64::MAX;
+        st.rx_bytes = u64::MAX - 10;
+        st.tx_packets = u64::MAX;
+        st.tx_bytes = u64::MAX - 10;
+        st.record_rx(64, Instant::now());
+        st.record_tx(64);
+        assert_eq!(st.rx_packets, u64::MAX);
+        assert_eq!(st.rx_bytes, u64::MAX);
+        assert_eq!(st.tx_packets, u64::MAX);
+        assert_eq!(st.tx_bytes, u64::MAX);
     }
 }

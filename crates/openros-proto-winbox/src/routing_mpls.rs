@@ -162,8 +162,8 @@ fn iface_id_from_name(name: &str, ifaces: &[openros_sys::InterfaceRecord]) -> u3
     }
     ifaces
         .iter()
-        .position(|i| i.name == name)
-        .map(|p| (p + 1) as u32)
+        .find(|i| i.name == name)
+        .map(|i| crate::stable_iface_id(&i.name))
         .unwrap_or(0)
 }
 
@@ -171,8 +171,7 @@ fn iface_name_from_id(id: u32, ifaces: &[openros_sys::InterfaceRecord]) -> Strin
     if id == 0 {
         return "all".into();
     }
-    ifaces
-        .get(id.saturating_sub(1) as usize)
+    crate::find_iface_by_id(ifaces, id)
         .map(|i| i.name.clone())
         .unwrap_or_else(|| "all".into())
 }
@@ -983,12 +982,29 @@ pub(crate) fn handle_bgp_sessions<B: SystemBackend>(
         STD_LIST => {
             let mut objs = Vec::new();
             if live {
-                for (idx, sess) in openros_routing::live_bird_bgp_sessions()
-                    .into_iter()
-                    .enumerate()
-                {
+                let (cfg, tz_offset) = {
+                    let g = engine.lock().expect("engine mutex poisoned");
+                    (
+                        openros_routing::routing_config_from_tables(
+                            &g.backend().snapshot().generic_tables,
+                        ),
+                        g.system_tz_offset_secs(),
+                    )
+                };
+                let chains = openros_routing::configured_chain_names(&cfg);
+                let mut sessions = openros_routing::live_bird_bgp_sessions();
+                openros_routing::humanize_session_filters(&mut sessions, &cfg);
+                openros_routing::localize_session_times(&mut sessions, tz_offset);
+                for (idx, sess) in sessions.into_iter().enumerate() {
                     let mut o = M2Message::new();
                     o.add_u32(STD_ID, (idx + 1) as u32);
+                    // Only real chains are shown; BIRD's own `REJECT`/`ACCEPT` defaults are not.
+                    if chains.contains(&sess.input_filter) {
+                        o.add_string(0x2C202A, &sess.input_filter);
+                    }
+                    if chains.contains(&sess.output_filter) {
+                        o.add_string(0x2C2019, &sess.output_filter);
+                    }
                     let display_name = if !sess.description.is_empty() {
                         sess.description.clone()
                     } else {
@@ -1167,6 +1183,28 @@ pub(crate) fn handle_bgp_vpn<B: SystemBackend>(
 // 6. Routing Filter Rules ([44, 81]) — Full CRUD + FRR Sync
 // ============================================================================
 
+/// Routing Filter chain names (`[44, 80]`): feeds the Input/Output Filter dropdowns of BGP
+/// connections and templates. Chains come from filter rules and from BGP references.
+pub(crate) fn handle_routing_filter_chains<B: SystemBackend>(
+    msg: &M2Message,
+    engine: &Arc<Mutex<Engine<B>>>,
+) -> M2Message {
+    let cfg = {
+        let g = engine.lock().expect("engine mutex poisoned");
+        openros_routing::routing_config_from_tables(&g.backend().snapshot().generic_tables)
+    };
+    let objs = openros_routing::configured_chain_names(&cfg)
+        .into_iter()
+        .map(|name| {
+            let mut o = M2Message::new();
+            o.add_u32(STD_ID, stable_obj_id(&name));
+            o.add_string(STD_NAME, &name);
+            o
+        })
+        .collect();
+    list_reply(msg, objs)
+}
+
 pub(crate) fn handle_routing_filter_rules<B: SystemBackend>(
     msg: &M2Message,
     cmd: u32,
@@ -1233,14 +1271,9 @@ pub(crate) fn handle_routing_filter_rules<B: SystemBackend>(
                 msg.get_text(0x2C5101).unwrap_or_else(|| "default".into()),
             );
             let rule = msg.get_text(0x2C5102).unwrap_or_else(|| "accept;".into());
-            let action = if rule.contains("reject") {
-                "reject"
-            } else {
-                "accept"
-            };
+            // OR-43: Store the RouterOS `rule` verbatim without forcing `prefix=0.0.0.0/0`
+            // or naive `contains("reject")` so BIRD filter parsing respects the real rule.
             row.insert("rule".into(), rule);
-            row.insert("prefix".into(), "0.0.0.0/0".into());
-            row.insert("action".into(), action.into());
             row.insert(
                 "disabled".into(),
                 if msg.get_bool(STD_DISABLED).unwrap_or(false) {
@@ -1276,16 +1309,10 @@ pub(crate) fn handle_routing_filter_rules<B: SystemBackend>(
                         p.insert("chain".into(), v);
                     }
                     if let Some(v) = msg.get_text(0x2C5102) {
-                        p.insert(
-                            "action".into(),
-                            if v.contains("reject") {
-                                "reject"
-                            } else {
-                                "accept"
-                            }
-                            .into(),
-                        );
+                        // OR-43: Update `rule` verbatim without overwriting with naive action/prefix.
                         p.insert("rule".into(), v);
+                        p.insert("prefix".into(), String::new());
+                        p.insert("action".into(), String::new());
                     }
                     if let Some(v) = msg.get_bool(STD_DISABLED) {
                         p.insert("disabled".into(), if v { "yes" } else { "no" }.into());

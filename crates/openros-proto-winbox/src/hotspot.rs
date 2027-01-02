@@ -118,8 +118,8 @@ fn format_mac_bytes(b: &[u8]) -> String {
 fn iface_id_from_name(name: &str, ifaces: &[openros_sys::InterfaceRecord]) -> u32 {
     ifaces
         .iter()
-        .position(|i| i.name == name)
-        .map(|i| (i + 1) as u32)
+        .find(|i| i.name == name)
+        .map(|i| crate::stable_iface_id(&i.name))
         .unwrap_or(0)
 }
 
@@ -127,10 +127,9 @@ fn iface_name_from_id(id: u32, ifaces: &[openros_sys::InterfaceRecord]) -> Strin
     if id == 0 {
         return String::new();
     }
-    ifaces
-        .get(id.saturating_sub(1) as usize)
+    crate::find_iface_by_id(ifaces, id)
         .map(|i| i.name.clone())
-        .unwrap_or_else(|| format!("ether{id}"))
+        .unwrap_or_default()
 }
 
 fn pool_id_from_name(name: &str, pools: &[openros_sys::IpPoolRecord]) -> u32 {

@@ -25,6 +25,80 @@ const KDF_ITERS: u32 = 50_000;
 const HEADER_LEN: usize = 8 + 2 + 1 + 16 + 16; // magic + version + flags + salt + iv = 43 bytes
 const TAG_LEN: usize = 32;
 
+/// Group that may read backup files besides root. The daemon lists in it the
+/// accounts that are allowed to download backups.
+pub const BACKUP_GID: u32 = 61000;
+/// Fixed password that earlier releases used when none was given.
+pub const LEGACY_DEVICE_SECRET: &[u8] = b"openros-device-key";
+
+/// Whether `data` starts like a backup file, whatever the file is called.
+pub fn is_backup_data(data: &[u8]) -> bool {
+    data.starts_with(MAGIC)
+}
+
+/// Take every backup file below `dir` away from other accounts: owner root,
+/// group [`BACKUP_GID`], mode 0640. Symbolic links are not followed.
+#[cfg(unix)]
+pub fn protect_backups(dir: &Path) {
+    protect_tree(dir, 8);
+}
+
+#[cfg(not(unix))]
+pub fn protect_backups(_dir: &Path) {}
+
+#[cfg(unix)]
+fn protect_tree(dir: &Path, depth: u8) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // `file_type` does not follow symbolic links.
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() && depth > 0 => protect_tree(&entry.path(), depth - 1),
+            Ok(kind) if kind.is_file() => protect_file(&entry.path()),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+fn protect_file(path: &Path) {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
+
+    let Ok(seen) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let done = seen.uid() == 0 && seen.gid() == BACKUP_GID && seen.mode() & 0o7777 == 0o640;
+    if !seen.is_file() || done {
+        return;
+    }
+    // Never follow a link or wait on a pipe or device put in its place.
+    let Ok(mut file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return;
+    };
+    // The name may have been swapped for a link since it was looked at.
+    let same = file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.dev() == seen.dev() && m.ino() == seen.ino());
+    let mut head = [0u8; MAGIC.len()];
+    if !same || file.read_exact(&mut head).is_err() || !is_backup_data(&head) {
+        return;
+    }
+    // Without the right to change the owner, only the owner keeps access.
+    let mode = match fchown(&file, Some(0), Some(BACKUP_GID)) {
+        Ok(()) => 0o640,
+        Err(_) => 0o600,
+    };
+    if let Err(e) = file.set_permissions(fs::Permissions::from_mode(mode)) {
+        eprintln!("warning: cannot protect backup '{}': {e}", path.display());
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupMode {
     DeviceKey = 0,
@@ -168,7 +242,16 @@ pub fn save_backup(
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create backup dir '{}': {e}", parent.display()))?;
     }
-    fs::write(path, bytes).map_err(|e| format!("failed to write backup '{}': {e}", path.display()))
+    let failed = |e| format!("failed to write backup '{}': {e}", path.display());
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // A new file is private from the start; protect_file then lets the group in.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path).map_err(failed)?, &bytes).map_err(failed)?;
+    #[cfg(unix)]
+    protect_file(path);
+    Ok(())
 }
 
 pub fn verify_backup(path: &Path, secret: &[u8]) -> Result<BackupMetadata, String> {
@@ -189,6 +272,32 @@ pub fn load_backup(path: &Path, secret: &[u8]) -> Result<StateSnapshot, String> 
 mod tests {
     use super::*;
     use openros_sys::{MockBackend, SystemBackend};
+
+    #[cfg(unix)]
+    #[test]
+    fn protect_backups_goes_by_content_and_skips_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("openros-protect-{}", std::process::id()));
+        let outside = dir.join("outside.bin");
+        let files = dir.join("files");
+        fs::create_dir_all(files.join("sub")).unwrap();
+        let write = |path: &Path, data: &[u8]| {
+            fs::write(path, data).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        write(&files.join("sub/renamed.txt"), b"OROSBK01 rest");
+        write(&files.join("notes.backup"), b"just text");
+        write(&outside, b"OROSBK01 rest");
+        symlink(&outside, files.join("link.backup")).unwrap();
+
+        protect_backups(&files);
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&files.join("sub/renamed.txt")) & 0o007, 0);
+        assert_eq!(mode(&files.join("notes.backup")), 0o644);
+        assert_eq!(mode(&outside), 0o644);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn backup_save_verify_load_and_tamper_detection() {

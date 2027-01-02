@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+.dockerignore
+target
+build
+website
+docs
+image
+native
+scripts
+tests
+tools
+sponsor
+Banner-OpenROS-Rust.png
+contrib/docker/rw

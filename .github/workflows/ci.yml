@@ -1,8 +1,11 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**", "lts/**"]
   pull_request:
 
 permissions:
@@ -25,8 +28,12 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run workspace unit & integration tests
         run: cargo test --workspace
+      - name: Check AWS EC2 Nitro image compatibility
+        run: bash tests/check_aws_ec2_compat.sh
+      - name: Check version consistency
+        run: bash tests/check_version_consistency.sh
       - name: Validate shell scripts
-        run: bash -n image/build.sh image/build-m90n-iot.sh image/build-rbmap2nd.sh native/build-ftlc.sh native/bench-ftlc.sh tools/create-data-disk.sh tests/qemu_smoke.sh
+        run: bash -n image/build.sh image/build-m90n-iot.sh image/build-rbmap2nd.sh image/build-armbian-deb.sh native/build-ftlc.sh native/bench-ftlc.sh tools/create-data-disk.sh tests/qemu_smoke.sh tests/check_aws_ec2_compat.sh tests/check_version_consistency.sh
 
   native-helpers-ftlc:
     runs-on: ubuntu-latest

@@ -10,6 +10,33 @@ use std::time::Duration;
 /// Maximum allowed RouterOS scheduler interval (10 years in seconds).
 pub const MAX_INTERVAL_SECS: u64 = 315_360_000;
 
+/// Split the first segment of a canonical RouterOS clock duration into whole
+/// weeks/days plus the trailing hours: `1w2d03` -> `(9 days in seconds, 3)`,
+/// plain `03` -> `(0, 3)`. Returns `None` for anything else.
+pub(crate) fn parse_clock_prefix(first: &str) -> Option<(u64, u64)> {
+    let mut prefix = 0u64;
+    let mut cur = 0u64;
+    let mut had_digit = false;
+    for ch in first.chars() {
+        if let Some(d) = ch.to_digit(10) {
+            cur = cur.saturating_mul(10).saturating_add(u64::from(d));
+            had_digit = true;
+        } else if had_digit {
+            let mult = match ch {
+                'w' | 'W' => 604_800,
+                'd' | 'D' => 86_400,
+                _ => return None,
+            };
+            prefix = prefix.saturating_add(cur.saturating_mul(mult));
+            cur = 0;
+            had_digit = false;
+        } else {
+            return None;
+        }
+    }
+    had_digit.then_some((prefix, cur))
+}
+
 /// Parse a RouterOS scheduler interval (`1w2d3h4m5s`, `HH:MM:SS`, or `0s`) into seconds.
 pub fn parse_interval_secs(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
@@ -19,9 +46,10 @@ pub fn parse_interval_secs(raw: &str) -> Result<u64, String> {
     // Check HH:MM:SS format
     let colon_parts: Vec<&str> = s.split(':').collect();
     if colon_parts.len() == 3 {
-        let h: u64 = colon_parts[0]
-            .parse()
-            .map_err(|_| format!("invalid interval hours in '{raw}'"))?;
+        // Canonical RouterOS form prefixes whole weeks/days to the clock
+        // part, e.g. `1w2d03:04:05`.
+        let (prefix, h) = parse_clock_prefix(colon_parts[0])
+            .ok_or_else(|| format!("invalid interval hours in '{raw}'"))?;
         let m: u64 = colon_parts[1]
             .parse()
             .map_err(|_| format!("invalid interval minutes in '{raw}'"))?;
@@ -31,7 +59,7 @@ pub fn parse_interval_secs(raw: &str) -> Result<u64, String> {
         if m >= 60 || sec >= 60 {
             return Err(format!("invalid clock interval '{raw}'"));
         }
-        let total = h.saturating_mul(3600) + m * 60 + sec;
+        let total = prefix.saturating_add(h.saturating_mul(3600) + m * 60 + sec);
         if total > MAX_INTERVAL_SECS {
             return Err("interval exceeds ten years".into());
         }
@@ -167,6 +195,10 @@ mod tests {
         assert_eq!(parse_interval_secs("1h30m").unwrap(), 5400);
         assert_eq!(parse_interval_secs("1w2d").unwrap(), 604_800 + 2 * 86_400);
         assert_eq!(parse_interval_secs("00:30:15").unwrap(), 1815);
+        assert_eq!(parse_interval_secs("1d02:00:00").unwrap(), 93_600);
+        assert_eq!(parse_interval_secs("1w2d03:04:05").unwrap(), 788_645);
+        assert!(parse_interval_secs("1x02:00:00").is_err());
+        assert!(parse_interval_secs("1d02:75:00").is_err());
         assert!(parse_interval_secs("00:75:00").is_err());
         assert!(parse_interval_secs("bad").is_err());
     }

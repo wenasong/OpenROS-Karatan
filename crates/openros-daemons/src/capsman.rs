@@ -337,12 +337,22 @@ impl CapsmanState {
         self.control_packets = self.control_packets.saturating_add(1);
         let pkt = parse_capwap_control(raw)?;
 
+        // OR-70: Fail closed when `require-peer-certificate` is enabled — raw unauthenticated
+        // UDP CAPWAP packets carry no verified DTLS client certificate and must not join.
+        if self.config.require_peer_certificate && pkt.msg_type != CAPWAP_DISCOVERY_REQUEST {
+            return None;
+        }
+
         let peer_ip = peer.ip().to_string();
         let cap_key = if !pkt.base_mac.is_empty() {
             format!("cap-{}", pkt.base_mac)
         } else {
             format!("cap-{peer_ip}")
         };
+        // OR-70: Cap remote CAP and radio tables to 1024 entries to prevent memory exhaustion.
+        if self.remote_caps.len() >= 1024 && !self.remote_caps.contains_key(&cap_key) {
+            return None;
+        }
         let identity = if !pkt.wtp_name.is_empty() {
             pkt.wtp_name.clone()
         } else {
@@ -393,7 +403,9 @@ impl CapsmanState {
             entry.identity = pkt.wtp_name.clone();
         }
 
-        if !pkt.base_mac.is_empty() {
+        if !pkt.base_mac.is_empty()
+            && (self.radios.len() < 1024 || self.radios.contains_key(&pkt.base_mac))
+        {
             self.radios
                 .entry(pkt.base_mac.clone())
                 .or_insert_with(|| CapsRadioEntry {
@@ -462,12 +474,19 @@ pub async fn serve_udp(
     });
 
     let mut buf = [0u8; 2048];
+    let mut last_flush = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(10))
+        .unwrap_or_else(std::time::Instant::now);
     loop {
         let (n, peer) = ctrl_sock.recv_from(&mut buf).await?;
         let resp = {
             let mut g = state.lock().expect("capsman mutex poisoned");
             let r = g.handle_control_packet(&buf[..n], peer);
-            if Path::new("/run").is_dir() {
+            // OR-70: Debounce CAPsMAN state JSON persistence to at most once every 5s.
+            if Path::new("/run").is_dir()
+                && last_flush.elapsed() >= std::time::Duration::from_secs(5)
+            {
+                last_flush = std::time::Instant::now();
                 g.write_state_json(Path::new(CAPSMAN_STATE_PATH));
             }
             r
