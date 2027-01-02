@@ -15,6 +15,10 @@
 > - **OpenROS Desk (Pure Rust GUI Client)**: https://github.com/dionipe/OpenROS-Desk
 > - **Releases (ISO, `.qcow2` & `.orospkg`)**: https://github.com/dionipe/OpenROS-Rust/releases/latest
 
+> **OpenROS-Karatan Fork Branch Layout (`wenasong/OpenROS-Karatan`)**
+> - **`main` (Upstream-Clean, Linux `7.3.11` LTS)**: Synced directly with upstream `dionipe/OpenROS-Rust` (`v0.9.1`, Linux `7.3.11`) and carries **only generic, conflict-free features & fixes** ready for upstream PRs — currently **Tailscale Connector (Exit Node, Funnel, Subnet Router & Headscale) + Native WinBox 4 GUI (`[148, 1..=3]`)** (on top of upstream's merged PR #28: FTLC native helpers, pure-Rust I2C/SMBus & M.2 power, and 4G/5G WWAN).
+> - **[`hw/linux-next-m90n-map2nd`](https://github.com/wenasong/OpenROS-Karatan/tree/hw/linux-next-m90n-map2nd) (Hardware & `linux-next` Builds)**: Carries hardware-specific & custom-kernel builds — **`linux-next` (`next-20261229`)**, **`-WO-[KERNEL]`** release numbering, **Lenovo ThinkCentre M90n-1 Nano IoT** custom profile, and **MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`) MIPSBE 16 MB SPI NOR** support — kept off `main` so upstream PRs stay pure and conflict-free.
+
 ## Goals
 
 - **Low Footprint**: Single multi-call static Rust binary (`openrosd`) + minimal Linux 7.3 LTS rootfs (targeting < 128 MB RAM, instant CLI/daemon startup).
