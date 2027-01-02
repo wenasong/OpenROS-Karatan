@@ -380,6 +380,9 @@ pub fn apply_conntrack_settings(s: &ConntrackSettings) {
     if !Path::new(SYSCTL_ROOT).exists() {
         return;
     }
+    // Connection counters/rates (WinBox Connections, Traffic Flow) read packets=/bytes=
+    // from /proc/net/nf_conntrack, which the kernel only records when accounting is on.
+    write_sysctl_u32("nf_conntrack_acct", 1);
     let target_max = if s.configured_max_entries > 0 {
         s.configured_max_entries
     } else {
