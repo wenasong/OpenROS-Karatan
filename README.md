@@ -109,18 +109,26 @@ See **[docs/FTLC.md](docs/FTLC.md)** for full tables, CLI contracts, CI integrat
 | **Lenovo M90n-1 IoT** | `openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64-usb.img.xz` | 39 MiB | `84572e594d6112474a0b31ed8357e3dcfad11e89e0f9f380ac8652b669af3b74` |
 | **Lenovo M90n-1 IoT** | `openros-karatan-m90n-iot-0.8.1-WO-next-20261229-x86_64.orospkg` | 42 MiB | `429e297611e8483136065748d3402fe8e20b2579c836c806a7c7b2b7ab36c07f` |
 
-### F. MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`) MIPSBE 16 MB SPI NOR Support
+### F. MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`) MIPSBE 16 MB SPI NOR Support (`9176eef`)
 
 - **Compact Embedded Build (`[profile.release-embedded]` + `--no-default-features`)**: Drops `rustls`/`ring` cleanly on 32-bit soft-float MIPSBE (`mips-unknown-linux-musl`) while keeping default x86_64 `tls` builds unchanged; adds a 1-worker Tokio runtime (`OPENROS_LOW_MEM=1`) and a 64 MB RAM conntrack tier (`<= 96 MiB` → `4,096` entries / `1,024` buckets).
 - **Pure-Rust RouterBOARD & MTD Module (`crates/openros-sys/src/routerboard.rs`)**: Exposes `/system routerboard print|poe-out|usb-power-reset` (read-only `print`, `Policy::Write` + HTTP `GET` `405` guard on `poe-out` & bounded `100..=10000` ms `usb-power-reset`).
 - **MIPSBE Cross-Builder & Safe Flash Installer (`image/build-rbmap2nd.sh`, `image/rbmap2nd/*`)**: Authentic QCA9533/QCA9531 16 MB SPI DTS (`74HC595` CS1, `ath9k`, `switch-phy-swap`, `gpio 14` PoE-Out, `gpio_ext 5` USB power), BOOTP/TFTP helper (`image/rbmap2nd/netboot-server.sh`), and `/sbin/openros-rbmap2nd-install` enforcing `<= 15,232 KiB` (`>= 1 MiB` JFFS2 reserve) while never touching `routerboot`/`hard_config`/`soft_config`.
 - See **[docs/MIKROTIK_RBMAP2ND.md](docs/MIKROTIK_RBMAP2ND.md)** for full hardware matrix, cross-build prerequisites, BOOTP/TFTP netboot steps, and MikroTik Netinstall recovery.
 
-### G. Tailscale Connector (Exit Node, Funnel, Subnet Router & Headscale) + Native WinBox 4 GUI
+### G. Tailscale Connector (Exit Node, Funnel, Subnet Router & Headscale) + Native WinBox 4 GUI (`ea59a69`, upstream PR branch `feat/tailscale-connector-winbox`)
 
 - **Pure-Rust Controller (`crates/openros-vpn/src/tailscale.rs`)**: Supports 4 modes (`connector`, `exit-node`, `funnel`, `exit-node+funnel`), Subnet Router (`advertise-routes=`), Exit Node client (`use-exit-node=`), Headscale (`login-server=https://...`), public Funnel (`443`/`8443`/`10000`) & tailnet-only Serve rules, `0700` state dir, bounded 15s timeouts, and `TS_AUTHKEY` env passing (zero `auth-key` leakage in `argv`, `print`, `/export`, REST, WinBox, or `/log`).
 - **Native WinBox 4 GUI (`gui/tailscale.jg.gz`, `[148, 1..=3]`)**: Adds a top-level **Tailscale** menu with **Connector** settings/status/action buttons (`Connect`, `Disconnect`, `Logout`), **Funnel / Serve** CRUD table, and auto-refreshing **Peers** tab, plus `boot-init` auto-reconnect (`apply_boot_tailscale_from_tables()`).
 - See **[docs/TAILSCALE.md](docs/TAILSCALE.md)** for full WinBox 4 GUI, CLI, REST, Funnel/Serve, and Headscale usage.
+
+### H. 31-Finding Security Audit Remediation (`59c3156`, upstream PR branch `fix/security-audit-remediation`)
+
+Full remediation of all **31 verified security findings** (**2 Critical, 11 High, 14 Medium, 4 Low**) across Rust, native C helpers, initramfs/installers, kernel configs, CI, and website:
+
+- **Critical (`CRIT-01`–`CRIT-02`)**: Stamped real WinBox `session.username` as `owner` on Traffic Monitor (`[20, 49]`) + canonical `Engine::with_event_script_guard()` blocking `/user` & `/user/group` mutations across prefix abbreviations, context switches, and nested scripts; hardened live package updater with strict flat `.orospkg` filename validation, HTTPS GitHub host allowlist, `curl --`, fail-closed `SHA256SUMS`, and cancellable `check_for_updates`.
+- **High (`HIGH-01`–`HIGH-11`)**: Replaced raw `exec $2` in `openrosd-ssh-shell` with a strict allowlisted `scp` `/rw/files` sandbox; pre-validated PID 1 `.orospkg` `tar -tvf` + mandatory `SHA256SUMS` + `[ ! -L ... ]` guards; normalized REST trailing slashes & gated `generic/container/*`, `system/package/update/*`, and WinBox `[146]`/`[146, 1..=5]` with `Policy::Policy`; hashed passwords in `set_generic_singleton`, rejected `POST /rest/generic/user`, and centralized self-group change lock (`set_generic_entry_as`); redacted all `is_secret_param_key` fields in `/export` unless `show-sensitive` with `Policy::Sensitive`; blocked REST/ROSAPI CLI token injection; validated WWAN APN/port/netdev + scrubbed errors; capped M.2 `reset-pulse-ms <= 5000` / `settle-ms <= 15000` + blocked raw generic writes; replaced hardcoded RADIUS secret with per-device CSPRNG `/rw/etc/openros/.radius-local-secret` (`0600`) & fail-closed remote NAS; pinned FTLC `v0.5.10` SHA-256 (`855dd1b0...ebc0`) + `permissions: contents: read` in CI; enabled 15 kernel exploit mitigations (`FORTIFY_SOURCE`, `HARDENED_USERCOPY`, `SLAB_FREELIST_HARDENED`, `BPF_JIT_HARDEN`, `IO_STRICT_DEVMEM`, `SECURITY_YAMA`/`LOCKDOWN`/`DMESG_RESTRICT`, `MODULE_SIG`, etc.) and disabled `MAGIC_SYSRQ`/`KEXEC`/`PROC_KCORE`/`IA32_EMULATION`.
+- **Medium & Low (`MED-01`–`MED-14`, `LOW-01`–`LOW-04`)**: Bounded 15s WWAN command timeouts; DIMM SPD (`0x50..=0x57`) I2C write denylist + read-only M.2 discovery; C helper bounds/zero-init/`POLLERR|POLLHUP|POLLNVAL`/`MSG_TRUNC` + GCC/Clang hardening flags (`-fstack-protector-strong`, `_FORTIFY_SOURCE=2`, `RELRO`/`NOW`/`NX`); NVMe live boot-disk regex fix in `openros-m90n-install`; `0700` `/rw/etc/{openros,dropbear}`, `0750` `/rw/files`, and M90n-1 `set_oom_adj`; ROSAPI & `/userman/api/customer` per-IP lockout + constant-time check; PBKDF2 (`<= 2M`) / SHA-crypt (`<= 1M`) verify caps + CSPRNG salts; `TorchAggregator` 4,096-flow cap & RoMON ifname validation; expanded REST HTTP `GET` `405` guard + synchronized cancel; fail-closed `cve_kev_audit.py` without `[:120]` cap; website CSP/`referrer`/`safeGitHubUrl()`/`rel="noopener noreferrer"` and concise `v0.8.11` `security-status.json`.
 
 ---
 
@@ -662,6 +670,8 @@ Portions of this repository (including `tools/create-data-disk.sh` and the compa
 ## Documentation & User Guide
 
 - **OpenROS-Karatan Releases (`-WO-[KERNEL]` ISO / USB IMG / `.orospkg`)**: https://github.com/wenasong/OpenROS-Karatan/releases/latest
+- **Tailscale Connector (Exit Node + Funnel + WinBox 4 GUI) Guide**: [docs/TAILSCALE.md](docs/TAILSCALE.md)
+- **MikroTik RouterBOARD mAP 2nD (`RBmAP2nD`, MIPSBE 16 MB SPI) Guide**: [docs/MIKROTIK_RBMAP2ND.md](docs/MIKROTIK_RBMAP2ND.md)
 - **Lenovo ThinkCentre M90n-1 Nano IoT Guide**: [docs/LENOVO_M90N_IOT.md](docs/LENOVO_M90N_IOT.md)
 - **FTLC Native Helpers & Benchmarks**: [docs/FTLC.md](docs/FTLC.md)
 - **User Guide (Markdown)**: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)

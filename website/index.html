@@ -648,12 +648,20 @@
         <h2 class="section-title">Yang ada di dalamnya</h2>
         <div class="feature-grid">
           <article class="feature-card">
+            <h3>Tailscale Connector &amp; WinBox 4 GUI</h3>
+            <p>Controller pure-Rust (<code>connector</code>, <code>exit-node</code>, <code>funnel</code>, <code>exit-node+funnel</code>, Subnet Router &amp; Headscale) dengan <strong>GUI WinBox 4 native</strong> (<code>tailscale.jg.gz</code>, <code>[148, 1..=3]</code>), <code>TS_AUTHKEY</code> env-only, &amp; auto-start <code>boot-init</code>. <a href="docs.html#tailscale">Panduan →</a></p>
+          </article>
+          <article class="feature-card">
+            <h3>MikroTik RBmAP2nD (MIPSBE 16 MB SPI)</h3>
+            <p>Cross-build <code>mips-unknown-linux-musl</code> (<code>[profile.release-embedded]</code>, nol <code>ring</code>/<code>rustls</code>), RAM 64 MB (Tokio 1-worker + conntrack 4.096), anggaran flash <code>&le; 15.232 KiB</code>, BOOTP/TFTP netboot, &amp; <code>/system routerboard</code>. <a href="docs.html#rbmap2nd">Panduan →</a></p>
+          </article>
+          <article class="feature-card">
             <h3>FTLC 0.5.10 Native Helpers</h3>
             <p>4 helper C23 statis tanpa <code>.so</code> (total <strong>52.8 KiB</strong> vs 2852.1 KiB GCC static, compile cold <strong>112.21 ms</strong> / cache <strong>16.44 ms</strong>, Torch PCAP <strong>28.57 Mfps</strong>, EoIPv4 <strong>73.13 Mfps</strong>) menjaga <code>#![forbid(unsafe_code)]</code> di seluruh Rust workspace.</p>
           </article>
           <article class="feature-card">
             <h3>Pure-Rust I2C/SMBus &amp; M.2 Power</h3>
-            <p><code>/system i2c print|scan|get|set|dump|m2-power</code> berbasis <code>i2cdev 0.6</code>, discovery expander GPIO (PCA9534/TCA9535/PCF8574/custom), replay <code>boot-init</code> otomatis, dan sensor SMBus/JC42 di <code>/system health</code>.</p>
+            <p><code>/system i2c print|scan|get|set|dump|m2-power</code> berbasis <code>i2cdev 0.6</code>, discovery read-only (PCA9534/TCA9535/PCF8574/custom), proteksi DIMM SPD, replay <code>boot-init</code> otomatis, dan sensor SMBus/JC42 di <code>/system health</code>.</p>
           </article>
           <article class="feature-card">
             <h3>4G/5G WWAN &amp; Lenovo M90n-1 IoT</h3>
@@ -668,20 +676,12 @@
             <p>PPPoE Server carrier-grade (Accel-PPP, shaper HTB/FQ-CoDel, RADIUS CoA/DM), WireGuard, SSTP, L2TP, PPTP, &amp; OpenVPN.</p>
           </article>
           <article class="feature-card">
-            <h3>CAPsMAN &amp; Hotspot</h3>
-            <p>Controller CAPsMAN (UDP 5246/5247 + semua tab WinBox/WebFig) dan Captive Portal Hotspot berbasis nftables + RADIUS.</p>
+            <h3>CAPsMAN, Hotspot &amp; Firewall</h3>
+            <p>CAPsMAN (UDP 5246/5247), Captive Portal Hotspot, nftables, RAM-aware Conntrack, CGNAT, DHCP Server/Relay Option 82, &amp; Queue Tree.</p>
           </article>
           <article class="feature-card">
-            <h3>Firewall, CGNAT &amp; DHCP</h3>
-            <p>nftables, RAM-aware Conntrack, CGNAT (netmap/same), DHCP Server Wizard, DHCP Relay Option 82, dan Queue Tree.</p>
-          </article>
-          <article class="feature-card">
-            <h3>WebFig, MRTG, UserMan &amp; Container</h3>
-            <p>WebFig lengkap dengan Terminal PTY live, live package update progress/Cancel (<code>v0.8.10</code>), portal <code>/graphs/</code> &amp; <code>/userman</code>, Proxy-LB HAProxy, dan Container OCI (crun).</p>
-          </article>
-          <article class="feature-card">
-            <h3>Security Hardening v0.8.11 &amp; SBOM/KEV</h3>
-            <p>Nol plaintext password (PBKDF2 + EC-SRP5), console <code>--login</code>, SSH host keys persisten, REST <code>GET</code> read-only <code>405</code>, event-script lockdown, SFP DDM, CycloneDX SBOM, &amp; audit live OSV/CISA KEV.</p>
+            <h3>31-Finding Security Hardening &amp; SBOM/KEV</h3>
+            <p>Event-script guard, fail-closed SHA-256 updater &amp; PID 1 <code>.orospkg</code>, strict <code>scp</code> sandbox, CSPRNG RADIUS secret, <code>/export show-sensitive</code>, 15 mitigasi kernel, pinned FTLC CI, &amp; fail-closed OSV/CISA KEV. <a href="docs.html#security-cve-kev">Detail →</a></p>
           </article>
         </div>
       </div>
@@ -693,9 +693,9 @@
         <div class="winbox-copy">
           <h2>Cocok dengan<br />WinBox 4</h2>
           <p>
-            Kelola BGP (BIRD 3), MPLS/LDP (FRR), Accel-PPP PPPoE, CAPsMAN,
-            Hotspot Setup, DHCP Relay, User Manager, Live Package Update (progress &amp; Cancel),
-            Conntrack, Resources, Hardware PCI/SFP, dan menu lainnya dari aplikasi yang sudah Anda kenal.
+            Kelola <strong>Tailscale Connector / Funnel / Peers</strong> (<code>tailscale.jg.gz</code>), BGP (BIRD 3),
+            MPLS/LDP (FRR), Accel-PPP PPPoE, CAPsMAN, Hotspot Setup, DHCP Relay, User Manager,
+            Live Package Update (progress &amp; Cancel), Conntrack, Resources, Hardware PCI/SFP, dan menu lainnya dari aplikasi yang sudah Anda kenal.
           </p>
         </div>
         <div class="showcase-frame">

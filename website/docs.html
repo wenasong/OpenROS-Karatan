@@ -414,6 +414,8 @@
         <a class="sb-link" href="#wwan-lte">4G/5G Cellular WWAN (/interface lte)</a>
         <a class="sb-link" href="#ftlc-helpers">FTLC 0.5.10 Native Helpers &amp; Benchmark</a>
         <a class="sb-link" href="#m90n-iot">Lenovo ThinkCentre M90n-1 Nano IoT</a>
+        <a class="sb-link" href="#rbmap2nd">MikroTik RBmAP2nD (MIPSBE 16 MB SPI)</a>
+        <a class="sb-link" href="#tailscale">Tailscale Connector &amp; WinBox 4 GUI</a>
       </div>
 
       <div class="sb-group">
@@ -1013,6 +1015,66 @@ bash image/build-m90n-iot.sh
         </div>
       </section>
 
+      <!-- 8g. MikroTik RouterBOARD mAP 2nD (RBmAP2nD) -->
+      <section id="rbmap2nd">
+        <h2>MikroTik RouterBOARD mAP 2nD (<code>RBmAP2nD</code>, MIPSBE 16 MB SPI / 64 MB RAM)</h2>
+        <p>
+          Profil cross-build <strong>MIPSBE soft-float</strong> (<code>mips-unknown-linux-musl</code>) untuk <strong>MikroTik RouterBOARD mAP 2nD</strong> (QCA9531/QCA9533 <code>ath79</code>, 64 MB RAM, 16 MB SPI NOR Flash) melalui <code>bash image/build-rbmap2nd.sh</code>:
+        </p>
+        <ul>
+          <li><strong>Build Ringkas Tanpa <code>ring</code>/<code>rustls</code></strong>: Memakai <code>[profile.release-embedded]</code> + <code>--no-default-features</code> (menghilangkan <code>ring</code>/<code>rustls</code> di MIPS32r2 BE sambil mempertahankan TLS penuh pada x86_64 default), Tokio runtime 1-worker (<code>OPENROS_LOW_MEM=1</code>), dan tier conntrack 64 MB (<code>&le; 96 MiB &rarr; 4.096</code> entri / <code>1.024</code> bucket).</li>
+          <li><strong>Anggaran Flash SPI 16 MB Ketat</strong>: <code>sysupgrade.bin</code> dibatasi <code>&le; 15.232 KiB</code> agar overlay JFFS2 <code>rootfs_data</code> selalu memiliki cadangan <code>&ge; 1 MiB</code>. Installer <code>/sbin/openros-rbmap2nd-install</code> hanya menulis ke partisi <code>firmware</code> MTD dan <strong>tidak pernah menyentuh</strong> <code>mtd0</code>/<code>routerboot</code>/<code>hard_config</code> (MAC pabrik &amp; kalibrasi Wi-Fi <code>ath9k</code> ART tetap aman).</li>
+          <li><strong>Kontrol Hardware RouterBOARD</strong>: Modul murni safe Rust <code>openros-sys::routerboard</code> menyediakan <code>/system routerboard print|poe-out|usb-power-reset</code> (PoE-Out ETH2 pada SoC <code>gpio 14</code>, USB power reset <code>100..=10000 ms</code> pada 74HC595 <code>gpio_ext 5</code>, serta HTTP <code>GET</code> guard <code>405</code>).</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-hdr"><span>Cross-Build, Netboot ETH1 &amp; Flash SPI NOR</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
+          <pre><code># 1. Cross-build initramfs ELF + sysupgrade.bin (butuh Rust nightly + rust-src + mips-linux-musl-gcc)
+bash image/build-rbmap2nd.sh
+
+# 2. Netboot ELF via BOOTP/TFTP ke ETH1 (tahan tombol RESET ~15 detik saat power-on)
+sudo bash image/rbmap2nd/netboot-server.sh eth0 build/openros-karatan-rbmap2nd-*-mipsbe-initramfs.elf
+
+# 3. Backup RouterBOOT + flash persisten dari sesi netboot
+/sbin/openros-rbmap2nd-install /rw/files/openros-karatan-rbmap2nd-*-mipsbe-sysupgrade.bin \
+  --sha256-file /rw/files/SHA256SUMS.rbmap2nd --backup-routerboot /tmp/rb-backup.bin
+
+# 4. Kontrol hardware RouterBOARD di CLI
+/system routerboard print
+/system routerboard poe-out enabled=yes
+/system routerboard usb-power-reset duration-ms=2000</code></pre>
+        </div>
+      </section>
+
+      <!-- 8h. Tailscale Connector & WinBox 4 GUI -->
+      <section id="tailscale">
+        <h2>Tailscale Connector (Exit Node + Funnel + Headscale) &amp; WinBox 4 GUI</h2>
+        <p>
+          OpenROS-Karatan menyertakan controller <strong>Tailscale Connector</strong> 100% safe Rust (<code>crates/openros-vpn/src/tailscale.rs</code>) beserta <strong>GUI WinBox 4 native</strong> (<code>gui/tailscale.jg.gz</code>, menu top-level <strong>Tailscale</strong> pada namespace <code>[148, 1..=3]</code>):
+        </p>
+        <ul>
+          <li><strong>4 Mode Operasi</strong>: <code>connector</code> (mesh + Subnet Router <code>advertise-routes=</code>), <code>exit-node</code> (iklan Exit Node + IPv4/IPv6 forwarding), <code>funnel</code> (ekspos publik port <code>443</code>/<code>8443</code>/<code>10000</code> atau tailnet-only Serve <code>1..=65535</code>), dan <code>exit-node+funnel</code>, termasuk dukungan <strong>Headscale</strong> (<code>login-server=https://...</code>).</li>
+          <li><strong>Native WinBox 4 GUI (<code>[148, 1..=3]</code>)</strong>: Tab <strong>Connector</strong> (<code>[148, 1]</code>, pengaturan lengkap, status live IP/DNS/DERP/Auth URL, serta tombol <strong>Connect</strong>/<strong>Disconnect</strong>/<strong>Logout</strong>), Tab <strong>Funnel / Serve</strong> (<code>[148, 2]</code>, CRUD aturan + Public URL otomatis), dan Tab <strong>Peers</strong> (<code>[148, 3]</code>, read-only auto-refresh 3 detik).</li>
+          <li><strong>Keamanan &amp; Auto-Start</strong>: <code>auth-key</code> dikirim ketat via environment variable <code>TS_AUTHKEY</code> (tidak pernah muncul di <code>argv</code>, <code>print</code>, <code>/export</code>, REST <code>GET</code>, WinBox <code>GET</code>, maupun <code>/log</code>), direktori state <code>/rw/etc/openros/tailscale</code> (<code>0700</code>), timeout perintah 15 detik, HTTP <code>GET</code> guard <code>405</code> pada <code>up</code>/<code>down</code>/<code>logout</code>, dan replay otomatis di <code>boot-init</code> bila <code>enabled=yes</code>.</li>
+        </ul>
+        <div class="code-wrap">
+          <div class="code-hdr"><span>CLI — Tailscale Connector, Exit Node &amp; Funnel</span><button class="copy-btn" onclick="copyBlock(this)">Salin</button></div>
+          <pre><code># Konfigurasi Exit Node + Funnel + Subnet Router (Headscale opsional via login-server=https://...)
+/interface tailscale set enabled=yes mode=exit-node+funnel hostname=openros-edge \
+  advertise-routes=192.168.88.0/24 accept-routes=yes auth-key=tskey-auth-...
+
+# Publikasikan layanan lokal ke internet lewat Tailscale Funnel (port 443/8443/10000)
+/interface tailscale funnel add name=web-pub funnel=yes protocol=https port=443 path=/ target=http://127.0.0.1:8080
+
+# Atau ekspos ke tailnet saja lewat Serve (funnel=no, port 1..=65535)
+/interface tailscale funnel add name=int-ui funnel=no protocol=https port=8080 path=/ui target=http://127.0.0.1:3000
+
+# Aktifkan, pantau status, atau putus koneksi
+/interface tailscale up
+/interface tailscale monitor
+/interface tailscale down</code></pre>
+        </div>
+      </section>
+
       <!-- 9. Monitoring & Tools -->
       <section id="monitoring">
         <h2>SNMP, Traffic Flow &amp; Tools</h2>
@@ -1191,6 +1253,7 @@ bash image/build-m90n-iot.sh
         </p>
         <h3>Security Hardening, Live Update &amp; Hardware Platform (v0.8.2–v0.8.11)</h3>
         <ul>
+          <li><strong>31-Finding Security Audit Remediation (<code>59c3156</code> — 2 Critical, 11 High, 14 Medium, 4 Low)</strong>: Stamping <code>owner</code> WinBox Traffic Monitor + <code>Engine::with_event_script_guard()</code> untuk blokir mutasi <code>/user</code> di seluruh event script; validasi filename/HTTPS allowlist &amp; <code>SHA256SUMS</code> <strong>fail-closed</strong> pada package updater + <code>tar -tvf</code> &amp; <code>SHA256SUMS</code> wajib di PID 1 initramfs; parser <code>scp</code> allowlist <code>/rw/files</code> (<code>0750</code>) + <code>0700</code> <code>/rw/etc/{openros,dropbear}</code>; gerbang <code>Policy::Policy</code> pada REST trailing-slash, <code>generic/container/*</code>, <code>system/package/update/*</code>, &amp; WinBox <code>[146]</code>; redaksi penuh <code>/export</code> (<code>show-sensitive</code> butuh <code>Policy::Sensitive</code>); CSPRNG <code>/rw/etc/openros/.radius-local-secret</code> (<code>0600</code>); lockout IP pada ROSAPI &amp; <code>/userman/api/customer</code>; batas ronde PBKDF2/SHA-crypt + salt CSPRNG; proteksi DIMM SPD I2C (<code>0x50..=0x57</code>), batas delay M.2 (<code>5s</code>/<code>15s</code>), &amp; timeout WWAN 15 detik; 15 mitigasi eksploit kernel + <code>MAGIC_SYSRQ</code>/<code>KEXEC</code>/<code>PROC_KCORE</code> nonaktif; FTLC <code>v0.5.10</code> SHA-256 terpin di CI; dan audit <code>cve_kev_audit.py</code> <strong>fail-closed</strong>.</li>
           <li><strong>FTLC Native Helpers, Pure-Rust I2C/SMBus &amp; M.2 Power, 4G/5G WWAN &amp; Lenovo M90n-1 IoT Profile (v0.8.11 — PR #28, @wenasong)</strong>: Resmi tergabung ke upstream — mencakup pipeline default FTLC (<code>native/build-ftlc.sh</code> / <code>bench-ftlc.sh</code>), <code>openros-sys::i2c</code> + <code>boot-init</code> M.2 power replay + SMBus <code>/system health</code>, <code>openros-sys::wwan</code> + <code>/interface lte</code> &amp; <code>apn</code> (EM7430, DW5821e, 5G MHI/IOSM/T7XX), HTTP <code>GET</code> guard <code>fcc-unlock</code>/<code>m2-power-on</code>, redaksi <code>password</code> APN, profil bare-metal Lenovo M90n-1 IoT, serta perbaikan fallback rootless <code>OPENROS_RUST_CACHE</code> di <code>scripts/cve_kev_audit.py</code>.</li>
           <li><strong>Live Package Update Progress &amp; Cancel (v0.8.10)</strong>: Polling <code>curl</code> non-blocking dengan <code>Content-Length</code>, persentase, kecepatan (<code>MiB/s</code>), verifikasi SHA-256, dan pembatalan global (<strong>Cancel</strong> / <code>Ctrl+C</code>) di CLI/SSH/PTY, WinBox 4 (<code>[24, 24]</code>), dan WebFig (<code>System → Packages → Check For Updates</code>, <code>GET /rest/system/package/update/status</code>, <code>POST /rest/system/package/update/action</code>).</li>
           <li><strong>Event-Script User-Mgmt Lock, Log Masking, Self-Group Lock &amp; Persistent SSH Host Keys (v0.8.9 — PR #27, @idpanyoet)</strong>: Memblokir mutasi <code>/user</code> dan <code>/user/group</code> dari <code>scheduler</code>, <code>netwatch</code>, dan <code>traffic-monitor</code>; menyamarkan rahasia di dalam parameter skrip pada <code>/log</code>; mencegah akun mengubah <code>group</code> dirinya sendiri; serta bind-mount <code>/rw/etc/dropbear</code> → <code>/etc/dropbear</code> agar SSH host keys bertahan lintas reboot (juga dimirror ke <code>image/build-m90n-iot.sh</code>).</li>

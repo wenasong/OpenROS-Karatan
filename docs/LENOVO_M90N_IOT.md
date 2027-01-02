@@ -95,7 +95,7 @@ On boards/carriers whose M.2 Key-B WWAN slot power rail or `FULL_CARD_POWER_OFF#
 
 1. Boot from the USB drive and select **Entry 2** in GRUB:
    > **`Install OpenROS-Karatan to Lenovo M90n-1 Internal NVMe SSD`**
-2. The interactive installer (`/sbin/openros-m90n-install`) automatically lists internal M.2 NVMe/SATA drives (`/dev/nvme0n1`, `/dev/nvme1n1`) while protecting the active USB boot stick from overwrite.
+2. The interactive installer (`/sbin/openros-m90n-install`) automatically lists internal M.2 NVMe/SATA drives (`/dev/nvme0n1`, `/dev/nvme1n1`) while resolving real block-device paths (`readlink -f`, conditional `nvme*p*`/`mmcblk*p*` partition stripping, and `/proc/mounts` cross-checks) so the live NVMe or USB boot disk can never be listed or overwritten.
 3. Confirm with `YES` to create:
    - **Partition 1 (`OPENROSBOOT`)**: 256 MiB FAT32 UEFI EFI System Partition (`/EFI/BOOT/BOOTX64.EFI`, `/boot/vmlinuz`, `/boot/initramfs.cpio.xz`, `/boot/system.sqfs`, `/boot/grub/grub.cfg`)
    - **Partition 2 (`OPENROS-DATA`)**: Remainder of the NVMe SSD as `ext4` persistent storage mounted on `/rw`
@@ -107,6 +107,15 @@ You can also run the installer manually at any time from a live boot shell or CL
 # Or for Legacy BIOS / CSM MBR boot:
 /sbin/openros-m90n-install --disk /dev/nvme0n1 --legacy-bios --yes
 ```
+
+---
+
+## Security Hardening & Optional Tailscale Staging
+
+The Lenovo M90n-1 IoT profile includes the full 31-finding security hardening baseline:
+- **Hardened Monolithic Kernel (`image/m90n-iot/kernel.config`)**: Enables `CONFIG_FORTIFY_SOURCE=y`, `CONFIG_HARDENED_USERCOPY=y`, `CONFIG_SLAB_FREELIST_HARDENED=y`, `CONFIG_SLAB_FREELIST_RANDOM=y`, `CONFIG_LIST_HARDENED=y`, `CONFIG_BUG_ON_DATA_CORRUPTION=y`, `CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`, `CONFIG_SHUFFLE_PAGE_ALLOCATOR=y`, `CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT=y`, `CONFIG_BPF_JIT_HARDEN=y`, `CONFIG_SECURITY_YAMA=y`, `CONFIG_SECURITY_LOCKDOWN_LSM=y`, `CONFIG_SECURITY_DMESG_RESTRICT=y`, `CONFIG_IO_STRICT_DEVMEM=y`, and `CONFIG_LEGACY_VSYSCALL_NONE=y`, while disabling `CONFIG_MAGIC_SYSRQ`, `CONFIG_KEXEC`, `CONFIG_PROC_KCORE`, `CONFIG_IA32_EMULATION`, `CONFIG_MODIFY_LDT_SYSCALL`, and `CONFIG_BINFMT_MISC`.
+- **Init, Permissions & OOM Protection**: Mirrors `set_oom_adj` (`-500` for `openrosd`/`dropbear`, `-200` for `bird`/`frr`/`charon`), sets `/rw/etc/openros` and `/rw/etc/dropbear` to `0700` and `/rw/files` to `0750`, enforces a strict allowlisted `scp` `/rw/files` sandbox in `openrosd-ssh-shell`, and validates PID 1 `.orospkg` archives via `tar -tvf` + mandatory `SHA256SUMS` + `[ ! -L ... ]` checks before upgrading.
+- **Optional Tailscale Staging**: Automatically stages host `tailscale` / `tailscaled` into `/usr/sbin/` when installed on the build host (`CONFIG_TUN=y` built-in); see [docs/TAILSCALE.md](TAILSCALE.md).
 
 ---
 
@@ -126,7 +135,7 @@ FORCE_KERNEL_REBUILD=1 bash image/build-m90n-iot.sh
 KERNEL_VERSION=7.3.1 bash image/build-m90n-iot.sh
 ```
 
-Fresh builds follow **`<upstream>-<RELEASE_SUFFIX>-<KERNEL_VERSION>`** (default `Cargo.toml` `0.8.11`, `RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.11-WO-next-20261229`**, monolithic kernel `7.4.0-next-20261229-openros-m90n-iot`, including `v0.8.5` console login `openrosd cli --login`, PR #27 persistent Dropbear SSH host keys under `/rw/etc/dropbear`, and upstream PR #28 FTLC/I2C/WWAN/M90n-1 integration). By default `image/build-m90n-iot.sh` fetches `https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz` into `$CACHE/linux-next-20261229`; numeric `KERNEL_VERSION=X.Y.Z` overrides automatically fetch from `https://cdn.kernel.org/pub/linux/kernel/v<major>.x/linux-<ver>.tar.xz`.
+Fresh builds follow **`<upstream>-<RELEASE_SUFFIX>-<KERNEL_VERSION>`** (default `Cargo.toml` `0.8.11`, `RELEASE_SUFFIX=WO`, `KERNEL_VERSION=next-20261229` → **`0.8.11-WO-next-20261229`**, monolithic kernel `7.4.0-next-20261229-openros-m90n-iot`, including `v0.8.5` console login `openrosd cli --login`, PR #27 persistent Dropbear SSH host keys under `/rw/etc/dropbear`, upstream PR #28 FTLC/I2C/WWAN/M90n-1 integration, and the 31-finding security hardening wave). By default `image/build-m90n-iot.sh` fetches `https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/snapshot/linux-next-next-20261229.tar.gz` into `$CACHE/linux-next-20261229`; numeric `KERNEL_VERSION=X.Y.Z` overrides automatically fetch from `https://cdn.kernel.org/pub/linux/kernel/v<major>.x/linux-<ver>.tar.xz`.
 
 Latest published & verified prebuilt release outputs (**`v0.8.1-WO-next-20261229`**, checksums in `build/SHA256SUMS.m90n-iot`):
 

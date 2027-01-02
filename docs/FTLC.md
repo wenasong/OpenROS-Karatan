@@ -117,12 +117,18 @@ All four helpers are installed to `/sbin/` inside the router rootfs by [`image/b
   - `openros-rawio eoip <tap_name> <remote_ipv4> <tunnel_id> [local_ipv4]`: Direct C hot-path `/dev/net/tun` (`IFF_TAP | IFF_NO_PI`) ↔ IP protocol `47` EoIPv4 (`[0x20, 0x01, 0x64, 0x00, len_be16, tid_le16]`) forwarder using `poll()`.
   - `openros-rawio --bench-eoip [count]`: Unprivileged EoIPv4 encap+decap micro-benchmark (default `count=1000000`) printing frame count, bytes, elapsed nanoseconds, Mfps, Gbps, and a deterministic payload checksum (`csum=0x...`).
 
-### 3.5 CI & Image Integration
+### 3.5 CI, Security Hardening & Image Integration
 
 - **Image builds ([`image/build.sh`](../image/build.sh) & [`image/build-m90n-iot.sh`](../image/build-m90n-iot.sh))**: Both builders (targeting upstream `v0.8.11` / fork release `0.8.11-WO-next-20261229`) invoke `bash "$ROOT/native/build-ftlc.sh" "$ROOTFS_DIR/sbin"` so all four FTLC-built static helpers are bundled into `/sbin/` of every ISO, USB `.img`, `.qcow2`, and `.orospkg` image (falling back cleanly if `ftlc` is not installed on the build host).
+- **Compiler & C Helper Hardening (`59c3156`)**:
+  - When falling back to `gcc` / `clang` / `musl-gcc`, `native/build-ftlc.sh` automatically appends `-fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now,-z,noexecstack` (plus `-fPIE -pie` for non-static builds).
+  - `openros-torch-cap.c` zero-initializes `sockaddr_ll` & `timeval`, validates `fromlen` & `gettimeofday()`, clamps `orig_len <= UINT32_MAX - 16`, and caps `--self-test` count at `10_000_000`.
+  - `openros-rawio.c` breaks cleanly on `POLLERR | POLLHUP | POLLNVAL` across `vrrp`/`l2`/`eoip` (preventing busy-loops on interface removal), validates `strlen(iface) < IFNAMSIZ` & `SO_BINDTODEVICE` return in `cmd_vrrp`, zero-initializes & validates `fromlen` in `cmd_eoip`, and guards `uint64_t` overflow in `cmd_bench_eoip`.
+  - `openros-romon-rx.c` aligns `ROMON_MAX_FRAME` to `2048` and passes `MSG_TRUNC` to detect truncated frames.
 - **GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))**:
+  - Enforces top-level `permissions: contents: read`.
   - `lint-and-test` syntax-checks `native/build-ftlc.sh` and `native/bench-ftlc.sh` with `bash -n` alongside `cargo fmt`, `cargo clippy`, and `cargo test --workspace`.
-  - `native-helpers-ftlc` downloads the latest `rysana-os/ftlc` `ftlc-x64-linux` release verified against `checksums.txt`, runs `bash native/build-ftlc.sh build/native`, asserts that all four binaries are `ELF 64-bit LSB executable, x86-64` and `statically linked`, and executes `openros-torch-cap --self-test 1000` and `openros-rawio --bench-eoip 100000`.
+  - `native-helpers-ftlc` downloads the pinned `rysana-os/ftlc` **`v0.5.10`** `ftlc-x64-linux` release verified against hardcoded SHA-256 `855dd1b0cedc05b9b3780219dd28a95a7ead1ddfec97196647e11a4c7832ebc0`, runs `bash native/build-ftlc.sh build/native`, asserts that all four binaries are `ELF 64-bit LSB executable, x86-64` and `statically linked`, and executes `openros-torch-cap --self-test 1000` and `openros-rawio --bench-eoip 100000`.
 
 ---
 

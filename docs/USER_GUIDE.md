@@ -273,6 +273,8 @@ Untuk perangkat dengan slot M.2 WWAN yang dikontrol melalui GPIO expander I2C (P
 
 Profil M.2 yang disimpan (`persist=yes` atau `action=save`) otomatis dijalankan ulang oleh `openrosd boot-init` sebelum penamaan antarmuka sehingga modem 4G/5G langsung aktif saat router menyala.
 
+**Hardening I2C/SMBus & WWAN**: `reset-pulse-ms` dibatasi ketat `<= 5000 ms` dan `settle-ms <= 15000 ms` (serta di-clamp defensif saat `boot-init`), `smbus_set` menolak alamat sensitif seperti DIMM SPD EEPROM (`0x50..=0x57`), discovery M.2 (`action=discover`) bersifat read-only murni (`smbus_read_byte` tanpa write-quick), dan seluruh pemanggilan `qmicli`/`mbimcli`/`ip` dibatasi timeout **15 detik** dengan validasi parameter ketat serta redaksi password dari pesan error.
+
 ---
 
 ## 9. Upgrade Sistem & Paket Ekstra Modular (`.orospkg`)
@@ -383,6 +385,11 @@ curl -X POST -u admin: -H "X-OpenROS-Request: 1" -H "Content-Type: application/j
 ---
 
 ## 11. Security Hardening, Adaptive Memory, RoMON, Embedded SBOM, CVE / CISA KEV & Portal Web (v0.8.11)
+
+- **Security Audit Remediation — 31 Temuan Terverifikasi (`59c3156`, 2 Critical / 11 High / 14 Medium / 4 Low)**:
+  - **Event Script, Package Updater & RBAC**: Stamping `owner` asli pada WinBox Traffic Monitor (`[20, 49]`) + `Engine::with_event_script_guard()` yang memblokir mutasi `/user`/`/user/group` lewat singkatan, pergantian konteks, maupun script bersarang; validasi nama file flat `.orospkg`, allowlist host HTTPS GitHub, `curl --`, verifikasi `SHA256SUMS` **fail-closed**, dan `check_for_updates` yang dapat dibatalkan; gerbang `Policy::Policy` terpusat pada REST `generic/container/*`, `system/package/update/*`, dan WinBox `[146]`/`[146, 1..=5]` (termasuk normalisasi trailing slash); larangan `POST /rest/generic/user`, hashing `set_generic_singleton`, dan penguncian self-group via `set_generic_entry_as`.
+  - **Redaksi Rahasia, RADIUS CSPRNG & Lockout**: `/export` otomatis menyembunyikan seluruh field rahasia (`is_secret_param_key`, termasuk WireGuard `private-key`/`preshared-key`, LTE APN `password`, Tailscale `auth-key`) kecuali `/export show-sensitive` dengan `Policy::Sensitive`; rahasia RADIUS loopback diganti CSPRNG per-perangkat `/rw/etc/openros/.radius-local-secret` (`0600`) dengan fail-closed untuk NAS remote tanpa `shared-secret`; lockout per-IP brute-force & perbandingan constant-time diterapkan di ROSAPI `/login` dan `POST /userman/api/customer`; batas iterasi verifikasi PBKDF2 (`<= 2M`) / SHA-crypt (`<= 1M`) + salt CSPRNG.
+  - **SSH `scp`, PID 1 `.orospkg`, Kernel & CVE Audit**: Parser `scp` allowlist ketat yang mengurung jalur ke `/rw/files` (`0750`), `/rw/etc/{openros,dropbear}` (`0700`); inspeksi `tar -tvf` + `SHA256SUMS` wajib + cek `[ ! -L ... ]` pada upgrade `.orospkg` PID 1; 15 mitigasi eksploit kernel (`FORTIFY_SOURCE`, `HARDENED_USERCOPY`, `SLAB_FREELIST_HARDENED`, `BPF_JIT_HARDEN`, `IO_STRICT_DEVMEM`, `SECURITY_YAMA`/`LOCKDOWN`/`DMESG_RESTRICT`, `MODULE_SIG`, dll.) dengan `MAGIC_SYSRQ`/`KEXEC`/`PROC_KCORE`/`IA32_EMULATION` dimatikan; serta `scripts/cve_kev_audit.py` **fail-closed** (`SCAN_FAILED` + exit non-zero) tanpa batas `[:120]`.
 
 - **FTLC Native Helpers, Pure-Rust I2C/SMBus & M.2 Power, 4G/5G WWAN & Lenovo M90n-1 IoT Profile (`v0.8.11` — PR [#28](https://github.com/dionipe/OpenROS-Rust/pull/28), oleh @wenasong)**: Resmi tergabung ke upstream — mencakup pipeline default helper statis FTLC (`native/build-ftlc.sh` / `bench-ftlc.sh`), `openros-sys::i2c` (`/system i2c` + M.2 power replay saat `boot-init` + SMBus `/system health`), `openros-sys::wwan` (`/interface lte` & `apn`, EM7430/DW5821e/5G MHI, HTTP `GET` guard `fcc-unlock`/`m2-power-on`, redaksi `password` APN, staging `qmicli`/`mbimcli`/`usb_modeswitch`), profil bare-metal Lenovo ThinkCentre M90n-1 Nano IoT (`image/build-m90n-iot.sh`), dan perbaikan fallback cache rootless `OPENROS_RUST_CACHE` di `scripts/cve_kev_audit.py`.
 
