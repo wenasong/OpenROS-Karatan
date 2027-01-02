@@ -184,16 +184,28 @@ pub fn fetch_https(url: &str, json: Option<&[u8]>) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Create an empty file at `path` that the downloader can reopen and write.
-pub(crate) fn create_writable(path: &Path) -> io::Result<()> {
-    let _ = fs::remove_file(path);
+/// Create an empty private (`0600`) file inside `std::env::temp_dir()` that the
+/// unprivileged downloader can reopen and write even when the final destination
+/// lives in a `0700` root-only directory (such as `/rw/upgrade`).
+pub(crate) fn create_writable_temp(prefix: &str) -> io::Result<PathBuf> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!("{prefix}.{}.{nonce}", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     #[allow(unused_variables)]
-    let file = File::create_new(path)?;
+    let file = options.open(&path)?;
     #[cfg(unix)]
     if running_as_root() {
         std::os::unix::fs::fchown(&file, Some(DOWNLOAD_ID), Some(DOWNLOAD_ID))?;
     }
-    Ok(())
+    Ok(path)
 }
 
 /// Run `cmd` with stdout going into a new file that replaces `dst` only on success.
@@ -251,6 +263,25 @@ mod tests {
         assert!(!save_stdout(&mut failing, &dst).unwrap().status.success());
         assert_eq!(fs::read_to_string(&dst).unwrap(), seen);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // The unprivileged downloader must be able to reopen and write a temp
+        // header file even when the target directory is 0700 root-only.
+        let hdr = create_writable_temp("openros-dl-hdr-test").unwrap();
+        assert_eq!(fs::metadata(&hdr).unwrap().mode() & 0o777, 0o600);
+        let st = command("sh")
+            .args([
+                "-c",
+                "printf 'Content-Length: 42\\n' > \"$1\"",
+                "_",
+                &hdr.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(
+            st.success(),
+            "unprivileged downloader must write temp header file"
+        );
+        assert_eq!(fs::read_to_string(&hdr).unwrap(), "Content-Length: 42\n");
+        let _ = fs::remove_file(&hdr);
         let _ = fs::remove_dir_all(&dir);
     }
 

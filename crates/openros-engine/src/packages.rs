@@ -170,23 +170,24 @@ fn run_curl_download_with_progress(
     cancel: Option<&AtomicBool>,
     on_progress: &mut dyn FnMut(&PackageUpdateState),
 ) -> Result<(), String> {
-    let header_path = part_path.with_extension("headers");
-    let _ = fs::remove_file(&header_path);
     let _ = fs::remove_file(part_path);
+    let header_path = crate::downloader::create_writable_temp("openros-pkg-headers")
+        .map_err(|e| format!("create download header file failed: {e}"))?;
 
     let mut args = build_curl_common_args(state);
     args.push("--max-time".into());
     args.push("600".into());
     args.push("-D".into());
     args.push(header_path.to_string_lossy().to_string());
-    push_url(&mut args, url)?;
+    if let Err(e) = push_url(&mut args, url) {
+        let _ = fs::remove_file(&header_path);
+        return Err(e);
+    }
 
     state.state = 2;
     state.status = format!("connecting to download {label}...");
     on_progress(state);
 
-    crate::downloader::create_writable(&header_path)
-        .map_err(|e| format!("create download header file failed: {e}"))?;
     let part = fs::File::create(part_path).map_err(|e| {
         let _ = fs::remove_file(&header_path);
         format!("create {label} download failed: {e}")
