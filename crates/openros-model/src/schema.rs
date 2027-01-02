@@ -162,6 +162,23 @@ impl RouterOsSchema {
         ]
     }
 
+    /// Return `true` if `menu` exists in the embedded RouterOS 7.24.8 schema.
+    pub fn has_menu(&self, menu: &str) -> bool {
+        self.menus.contains(menu)
+    }
+
+    /// Supported property names for `menu` in the 7.24.8 schema (excluding refused properties).
+    pub fn properties_for(&self, menu: &str) -> Vec<&str> {
+        let Some(props) = self.menu_properties.get(menu) else {
+            return Vec::new();
+        };
+        props
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !self.is_refused(menu, p))
+            .collect()
+    }
+
     /// Check if `property` on `menu` is explicitly refused in RouterOS 7.24.8 (`openros_refusals.json`).
     pub fn is_refused(&self, menu: &str, property: &str) -> bool {
         self.refused_properties
