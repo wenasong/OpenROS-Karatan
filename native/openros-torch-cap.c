@@ -30,6 +30,7 @@
 #include <errno.h>
 #include <net/if.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -374,6 +375,7 @@ static int run_live_capture(const char *iface, uint32_t snaplen) {
 
     while (!g_stop) {
         struct sockaddr_ll from;
+        memset(&from, 0, sizeof(from));
         socklen_t fromlen = sizeof(from);
         ssize_t orig;
 
@@ -394,21 +396,33 @@ static int run_live_capture(const char *iface, uint32_t snaplen) {
                 break;
             }
             struct timeval tv;
-            gettimeofday(&tv, NULL);
+            memset(&tv, 0, sizeof(tv));
+            if (gettimeofday(&tv, NULL) != 0) {
+                tv.tv_sec = 0;
+                tv.tv_usec = 0;
+            }
 
-            uint32_t orig_len = (uint32_t)orig + 16u;
+            uint64_t raw_orig = (uint64_t)orig;
+            uint32_t orig_clamped = (raw_orig > (uint64_t)(UINT32_MAX - 16u))
+                ? (UINT32_MAX - 16u)
+                : (uint32_t)raw_orig;
+            uint32_t orig_len = orig_clamped + 16u;
             uint32_t incl_len = (orig_len > snaplen) ? snaplen : orig_len;
 
             /* Synthesize 16-byte Linux cooked v1 (DLT_LINUX_SLL) header */
             uint8_t *sll_hdr = rec + 16;
             memset(sll_hdr, 0, 16);
-            put_be16(sll_hdr + 0, (uint16_t)from.sll_pkttype);
-            put_be16(sll_hdr + 2, (uint16_t)from.sll_hatype);
-            uint16_t halen = (from.sll_halen <= 8u) ? (uint16_t)from.sll_halen : 8u;
-            put_be16(sll_hdr + 4, halen);
-            memcpy(sll_hdr + 6, from.sll_addr, halen);
-            /* sll_protocol is already in network byte order */
-            memcpy(sll_hdr + 14, &from.sll_protocol, 2);
+            if (fromlen >= (socklen_t)offsetof(struct sockaddr_ll, sll_addr)) {
+                put_be16(sll_hdr + 0, (uint16_t)from.sll_pkttype);
+                put_be16(sll_hdr + 2, (uint16_t)from.sll_hatype);
+                uint16_t halen = (from.sll_halen <= 8u) ? (uint16_t)from.sll_halen : 8u;
+                put_be16(sll_hdr + 4, halen);
+                if (fromlen >= (socklen_t)(offsetof(struct sockaddr_ll, sll_addr) + halen)) {
+                    memcpy(sll_hdr + 6, from.sll_addr, halen);
+                }
+                /* sll_protocol is already in network byte order */
+                memcpy(sll_hdr + 14, &from.sll_protocol, 2);
+            }
 
             encode_pcap_rec_hdr(rec, (uint32_t)tv.tv_sec, (uint32_t)tv.tv_usec, incl_len, orig_len);
             if (write_all(1, rec, 16u + (size_t)incl_len) != 0) {
@@ -423,9 +437,14 @@ static int run_live_capture(const char *iface, uint32_t snaplen) {
                 break;
             }
             struct timeval tv;
-            gettimeofday(&tv, NULL);
+            memset(&tv, 0, sizeof(tv));
+            if (gettimeofday(&tv, NULL) != 0) {
+                tv.tv_sec = 0;
+                tv.tv_usec = 0;
+            }
 
-            uint32_t orig_len = (uint32_t)orig;
+            uint64_t raw_orig = (uint64_t)orig;
+            uint32_t orig_len = (raw_orig > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)raw_orig;
             uint32_t incl_len = (orig_len > snaplen) ? snaplen : orig_len;
             encode_pcap_rec_hdr(rec, (uint32_t)tv.tv_sec, (uint32_t)tv.tv_usec, incl_len, orig_len);
             if (write_all(1, rec, 16u + (size_t)incl_len) != 0) {
@@ -463,7 +482,7 @@ int main(int argc, char **argv) {
         uint64_t count = 1000u;
         uint32_t snaplen = SNAPLEN_DEFAULT;
         if (argc >= 3) {
-            if (parse_u64_strict(argv[2], &count) != 0) {
+            if (parse_u64_strict(argv[2], &count) != 0 || count > 10000000u) {
                 usage();
                 return 2;
             }
