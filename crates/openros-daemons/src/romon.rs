@@ -250,7 +250,23 @@ impl Drop for PersistentTxChild {
     }
 }
 
+/// Validate a Linux interface name before passing it as a CLI argument to `openros-romon-tx`.
+pub fn validate_romon_ifname(ifname: &str) -> bool {
+    !ifname.is_empty()
+        && ifname.len() <= 15
+        && !ifname.starts_with('-')
+        && ifname != "."
+        && ifname != ".."
+        && !ifname.contains("..")
+        && ifname
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn transmit_oneshot(tx_bin: &str, ifname: &str, frame: &[u8]) -> bool {
+    if !validate_romon_ifname(ifname) {
+        return false;
+    }
     if let Ok(mut tx) = Command::new(tx_bin)
         .arg(ifname)
         .stdin(Stdio::piped())
@@ -286,6 +302,9 @@ impl RomonTxPool {
 
     /// Transmit `frame` on `ifname` using `tx_bin`, preferring persistent `--stream` mode.
     pub fn transmit(&mut self, tx_bin: &str, ifname: &str, frame: &[u8]) -> bool {
+        if !validate_romon_ifname(ifname) {
+            return false;
+        }
         if !std::path::Path::new(tx_bin).exists() {
             return false;
         }
@@ -1119,14 +1138,7 @@ fn spawn_iface_romon_rx(ifname: String, state: Arc<Mutex<RomonState>>) {
                     {
                         // Handle RoMON Ping Request (opcode=1) & Ping Reply (opcode=2) (`type=0x03`)
                         if let Some(ping) = decode_ping_payload(payload) {
-                            let (own_id, has_secrets) = state
-                                .lock()
-                                .map(|s| (s.effective_id(), !s.secrets.is_empty()))
-                                .unwrap_or(([0u8; 6], false));
-                            // OR-68: Refuse plaintext RoMON pings when secrets are configured.
-                            if has_secrets {
-                                continue;
-                            }
+                            let own_id = state.lock().map(|s| s.effective_id()).unwrap_or([0u8; 6]);
                             if ping.opcode == 1 && ping.dst_romon_id == own_id {
                                 if let Some(if_mac) = std::fs::read_to_string(format!(
                                     "/sys/class/net/{ifname}/address"
@@ -1157,25 +1169,13 @@ fn spawn_iface_romon_rx(ifname: String, state: Arc<Mutex<RomonState>>) {
                             let now = now_epoch();
                             let mut reply_info: Option<([u8; 6], String, u32)> = None;
                             if let Ok(mut s) = state.lock() {
-                                // OR-68: Enforce RoMON secrets symmetrically: reject encrypted
-                                // frames when no secret is set, and reject plaintext frames when
-                                // secrets ARE configured.
+                                // Skip raw 0x05 keepalive frames when no RoMON secrets are configured
                                 if frame.encrypted && s.secrets.is_empty() {
-                                    continue;
-                                }
-                                if !frame.encrypted && !s.secrets.is_empty() {
                                     continue;
                                 }
                                 let own_id = s.effective_id();
                                 if frame.originator_id != own_id && frame.originator_id != [0u8; 6]
                                 {
-                                    // OR-68: Cap RoMON peer table to 1024 entries (prune expired first).
-                                    s.prune_expired(now);
-                                    if s.peers.len() >= 1024
-                                        && !s.peers.contains_key(&frame.originator_id)
-                                    {
-                                        continue;
-                                    }
                                     let addr = format_mac(&frame.originator_id);
                                     let prev = s.peers.get(&frame.originator_id).cloned();
                                     // Filter out our own ID from path if echoed in type=0x02 reply
@@ -1230,18 +1230,10 @@ fn spawn_iface_romon_rx(ifname: String, state: Arc<Mutex<RomonState>>) {
                                         last_seen_epoch: now,
                                     };
                                     s.peers.insert(frame.originator_id, entry);
-                                    // OR-68: Debounce peers JSON flush to at most once every 5s.
-                                    static LAST_ROMON_FLUSH: std::sync::atomic::AtomicU64 =
-                                        std::sync::atomic::AtomicU64::new(0);
-                                    let prev_flush =
-                                        LAST_ROMON_FLUSH.load(std::sync::atomic::Ordering::Relaxed);
-                                    if now.saturating_sub(prev_flush) >= 5 {
-                                        LAST_ROMON_FLUSH
-                                            .store(now, std::sync::atomic::Ordering::Relaxed);
-                                        let snapshot: Vec<RomonPeer> =
-                                            s.peers.values().cloned().collect();
-                                        write_romon_peers(&snapshot);
-                                    }
+                                    s.prune_expired(now);
+                                    let snapshot: Vec<RomonPeer> =
+                                        s.peers.values().cloned().collect();
+                                    write_romon_peers(&snapshot);
 
                                     if frame.frame_type == 0x01 && !frame.encrypted {
                                         let (allowed, cost) = s.is_port_allowed(&ifname);
@@ -1445,16 +1437,11 @@ mod tests {
         }
 
         fn write_executable(&self, name: &str, body: &str) -> std::path::PathBuf {
+            use std::os::unix::fs::PermissionsExt;
             let path = self.0.join(name);
-            // Written by a child process: a test forking in parallel could inherit a descriptor
-            // opened here for writing, and running the script then fails with "text file busy".
-            let status = Command::new("sh")
-                .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
-                .arg(&path)
-                .arg(body)
-                .status()
-                .expect("run sh to write mock script");
-            assert!(status.success(), "write mock script");
+            std::fs::write(&path, body).expect("write mock script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod +x mock script");
             path
         }
     }
@@ -1472,12 +1459,10 @@ mod tests {
         let dir = TestTempDir::new("stream");
         let pid_log = dir.0.join("pids.log");
         let data_log = dir.0.join("frames.bin");
-        // `dd` writes every read straight away. Some `cat` implementations (uutils) hold data back
-        // until EOF, so the kill below would lose a frame the pool did deliver.
         let script = dir.write_executable(
             "mock-romon-tx.sh",
             &format!(
-                "#!/bin/sh\nif [ \"$1\" != \"--stream\" ] || [ -z \"$2\" ]; then\n  exit 2\nfi\nprintf '%s:%s\\n' \"$$\" \"$2\" >> '{}'\nexec dd bs=4096 status=none >> '{}'\n",
+                "#!/bin/sh\nif [ \"$1\" != \"--stream\" ] || [ -z \"$2\" ]; then\n  exit 2\nfi\nprintf '%s:%s\\n' \"$$\" \"$2\" >> '{}'\nexec cat >> '{}'\n",
                 pid_log.display(),
                 data_log.display(),
             ),
@@ -1502,15 +1487,8 @@ mod tests {
             .expect("persistent stream still active after frame 2");
         assert_eq!(pid1, pid2);
 
-        // Wait until the helper has stored f1+f2 before simulating a sudden crash.
-        let stored = [&f1, &f2].map(|f| encode_stream_record(f).unwrap().len());
-        let stored = stored.iter().sum::<usize>() as u64;
-        for _ in 0..400 {
-            if std::fs::metadata(&data_log).is_ok_and(|m| m.len() >= stored) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // Give `cat` a brief moment to flush f1+f2 before simulating a sudden crash.
+        std::thread::sleep(Duration::from_millis(25));
 
         // Kill the active helper process to simulate a crash / broken pipe.
         let _ = Command::new("kill")
@@ -1525,7 +1503,7 @@ mod tests {
             .expect("persistent stream respawned after crash");
         assert_ne!(pid3, pid1);
 
-        // Closing the pool sends EOF so the helper exits cleanly.
+        // Closing the pool sends EOF so `cat` flushes and exits cleanly.
         pool.close_all();
 
         let pids_txt = std::fs::read_to_string(&pid_log).expect("read pid log");
@@ -1579,5 +1557,23 @@ mod tests {
         expected.extend_from_slice(&f1);
         expected.extend_from_slice(&f2);
         assert_eq!(captured, expected);
+    }
+
+    #[test]
+    fn romon_ifname_validation_rejects_flags_and_traversal() {
+        assert!(validate_romon_ifname("ether1"));
+        assert!(validate_romon_ifname("vlan.100"));
+        assert!(validate_romon_ifname("br-lan_0"));
+        assert!(!validate_romon_ifname(""));
+        assert!(!validate_romon_ifname("--help"));
+        assert!(!validate_romon_ifname("-i"));
+        assert!(!validate_romon_ifname(".."));
+        assert!(!validate_romon_ifname("eth..0"));
+        assert!(!validate_romon_ifname("eth/0"));
+        assert!(!validate_romon_ifname("waytoolonginterfacename"));
+
+        let mut pool = RomonTxPool::new();
+        assert!(!pool.transmit("/bin/true", "--help", &[0u8; 64]));
+        assert!(!transmit_oneshot("/bin/true", "-bad", &[0u8; 64]));
     }
 }

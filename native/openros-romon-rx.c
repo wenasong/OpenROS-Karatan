@@ -62,10 +62,13 @@ struct packet_mreq {
 #ifndef PACKET_MR_MULTICAST
 #define PACKET_MR_MULTICAST 0
 #endif
+#ifndef MSG_TRUNC
+#define MSG_TRUNC 0x20
+#endif
 
 #define ROMON_ETHERTYPE 0x88BFu
 #define ROMON_MIN_FRAME 14u
-#define ROMON_MAX_FRAME 2046u
+#define ROMON_MAX_FRAME 2048u
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -158,7 +161,7 @@ int main(int argc, char **argv) {
 
     uint8_t buf[2 + ROMON_MAX_FRAME];
     while (!g_stop) {
-        ssize_t n = recv(fd, buf + 2, ROMON_MAX_FRAME, 0);
+        ssize_t n = recv(fd, buf + 2, ROMON_MAX_FRAME, MSG_TRUNC);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
